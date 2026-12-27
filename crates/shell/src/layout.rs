@@ -16,7 +16,23 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
-    let order = &st.cfg.bar.order;
+    let connected: Vec<&str> = st.monitors.iter().map(|m| m.name.as_str()).collect();
+    let current = st.monitors.iter().find(|m| m.id == ctx.monitor);
+    let order: Vec<Island> = st
+        .cfg
+        .bar
+        .order
+        .iter()
+        .copied()
+        .filter(|i| match current {
+            Some(m) if st.cfg.bar.all_screens => st.cfg.bar.shows_island_on(*i, &m.name, m.primary, &connected),
+            _ => true,
+        })
+        .collect();
+    if order.is_empty() {
+        ctx.apps = 0;
+        return vec![];
+    }
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
@@ -248,5 +264,28 @@ mod tests {
             let r = at(&st, ctx, x, 767.0, (200.0, 300.0));
             assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.bottom() <= ctx.h);
         }
+    }
+    #[test]
+    fn islands_follow_per_screen_assignment() {
+        use smooth_core::config::OnScreen;
+        use smooth_platform::util::Monitor;
+        let sh = shared();
+        let (_, mut st) = screen(1920.0, 1080.0);
+        st.monitors = vec![
+            Monitor { id: 1, name: r"\\.\DISPLAY1".into(), x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, primary: true },
+            Monitor { id: 2, name: r"\\.\DISPLAY2".into(), x: 1920, y: 0, w: 1920, h: 1080, scale: 1.0, primary: false },
+        ];
+        st.cfg.bar.all_screens = true;
+        st.cfg.bar.set_island_screen(Island::Disk, OnScreen::Display(r"\\.\DISPLAY2".into()));
+        st.cfg.bar.set_island_screen(Island::Cpu, OnScreen::Main);
+        let mut ctx1 = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut ctx2 = Ctx { apps: 0, monitor: 2, w: 1920.0, h: 1080.0 };
+        let on1 = islands(&st, &sh, &mut ctx1, None);
+        let on2 = islands(&st, &sh, &mut ctx2, None);
+        assert!(!on1.iter().any(|(i, _)| *i == Island::Disk));
+        assert!(on2.iter().any(|(i, _)| *i == Island::Disk));
+        assert!(on1.iter().any(|(i, _)| *i == Island::Cpu));
+        assert!(!on2.iter().any(|(i, _)| *i == Island::Cpu));
+        assert!(on1.iter().any(|(i, _)| *i == Island::Apps) && on2.iter().any(|(i, _)| *i == Island::Apps));
     }
 }

@@ -69,6 +69,8 @@ pub enum Menu {
     Power,
     /// The languages to choose from.
     Language,
+    /// Which monitor(s) a bar island appears on.
+    IslandScreen(Island),
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
@@ -400,6 +402,7 @@ pub struct State {
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
+    pub monitors: Vec<os::util::Monitor>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
     pub in_use: os::privacy::InUse,
@@ -492,6 +495,7 @@ impl State {
             net: Default::default(),
             battery: None,
             screens: vec![],
+            monitors: vec![],
             mode: None,
             plans: vec![],
             in_use: Default::default(),
@@ -587,6 +591,28 @@ impl State {
             return a.name.clone();
         }
         self.names.get(id).cloned().unwrap_or_else(|| os::util::file_stem(id))
+    }
+
+    /// Human-readable label for a connected monitor (`Screen 1`, `Screen 2`, ...).
+    pub fn monitor_label(m: &os::util::Monitor, idx: usize) -> String {
+        let base = smooth_core::i18n::tr("Screen {}").replace("{}", &(idx + 1).to_string());
+        if m.primary {
+            format!("{base} ({})", smooth_core::i18n::tr("Main"))
+        } else {
+            base
+        }
+    }
+
+    /// Display label for an island's current per-screen assignment.
+    pub fn island_screen_label(&self, island: Island) -> String {
+        use smooth_core::config::OnScreen;
+        match self.cfg.bar.screen_of(island) {
+            OnScreen::All => smooth_core::i18n::tr("Every screen").into(),
+            OnScreen::Main => smooth_core::i18n::tr("Main screen").into(),
+            OnScreen::Display(name) => {
+                self.monitors.iter().enumerate().find(|(_, m)| m.name == *name).map(|(idx, m)| Self::monitor_label(m, idx)).unwrap_or_else(|| name.trim_start_matches(r"\\.\").to_string())
+            }
+        }
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)

@@ -78,6 +78,17 @@ impl IslandSize {
     }
 }
 
+/// Which monitor(s) an island appears on when `bar.all_screens` is enabled.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OnScreen {
+    #[default]
+    All,
+    Main,
+    /// A specific connected display's device name (e.g. `\\.\DISPLAY2`).
+    Display(String),
+}
+
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -246,9 +257,40 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    /// Optional per-island monitor assignment when `all_screens` is enabled.
+    pub island_screens: BTreeMap<Island, OnScreen>,
 }
 
 impl Bar {
+    pub fn screen_of(&self, island: Island) -> &OnScreen {
+        self.island_screens.get(&island).unwrap_or(&OnScreen::All)
+    }
+
+    pub fn set_island_screen(&mut self, island: Island, target: OnScreen) {
+        if target == OnScreen::All {
+            self.island_screens.remove(&island);
+        } else {
+            self.island_screens.insert(island, target);
+        }
+    }
+
+    /// Whether `island` should be shown on the monitor described by `(monitor_name, is_primary)`.
+    /// If a specific display is currently disconnected, fixed islands fall back to the primary
+    /// monitor while optional widgets stay hidden until that display returns.
+    pub fn shows_island_on(&self, island: Island, monitor_name: &str, is_primary: bool, connected: &[&str]) -> bool {
+        match self.screen_of(island) {
+            OnScreen::All => true,
+            OnScreen::Main => is_primary,
+            OnScreen::Display(name) => {
+                if connected.contains(&name.as_str()) {
+                    monitor_name == name
+                } else {
+                    island.fixed() && is_primary
+                }
+            }
+        }
+    }
+
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -403,6 +445,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            island_screens: BTreeMap::new(),
         }
     }
 }
@@ -517,6 +560,7 @@ impl Config {
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.look.shadow_strength = if self.look.shadow_strength.is_finite() { self.look.shadow_strength.clamp(Look::SHADOW_STRENGTH_MIN, Look::SHADOW_STRENGTH_MAX) } else { 1.0 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        self.bar.island_screens.retain(|_, v| !matches!(v, OnScreen::All) && !matches!(v, OnScreen::Display(s) if s.is_empty()));
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
@@ -651,5 +695,27 @@ mod tests {
         c.alerts.codes = false;
         assert!(c.reads_notifications());
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
+    fn per_screen_island_placement_and_fallback() {
+        let mut c = Config::default();
+        c.bar.set_island_screen(Island::Disk, OnScreen::Display(r"\\.\DISPLAY2".into()));
+        c.bar.set_island_screen(Island::Cpu, OnScreen::Main);
+        c.bar.set_island_screen(Island::Apps, OnScreen::Display(r"\\.\DISPLAY2".into()));
+        let both = [r"\\.\DISPLAY1", r"\\.\DISPLAY2"];
+        assert!(c.bar.shows_island_on(Island::Pill, r"\\.\DISPLAY1", true, &both));
+        assert!(c.bar.shows_island_on(Island::Pill, r"\\.\DISPLAY2", false, &both));
+        assert!(c.bar.shows_island_on(Island::Cpu, r"\\.\DISPLAY1", true, &both));
+        assert!(!c.bar.shows_island_on(Island::Cpu, r"\\.\DISPLAY2", false, &both));
+        assert!(!c.bar.shows_island_on(Island::Disk, r"\\.\DISPLAY1", true, &both));
+        assert!(c.bar.shows_island_on(Island::Disk, r"\\.\DISPLAY2", false, &both));
+        // When Display 2 is unplugged, optional Disk hides while fixed Apps falls back to primary.
+        let one = [r"\\.\DISPLAY1"];
+        assert!(!c.bar.shows_island_on(Island::Disk, r"\\.\DISPLAY1", true, &one));
+        assert!(c.bar.shows_island_on(Island::Apps, r"\\.\DISPLAY1", true, &one));
+        // Round-trip through TOML and reset to All removes entry.
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        c.bar.set_island_screen(Island::Disk, OnScreen::All);
+        assert!(!c.bar.island_screens.contains_key(&Island::Disk));
     }
 }
