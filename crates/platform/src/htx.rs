@@ -87,7 +87,8 @@ fn request_bytes(base_url: &str, path: &str, post_json: Option<&str>, max_bytes:
         let url_path = HSTRING::from_wide(std::slice::from_raw_parts(u.lpszUrlPath.0, wide.as_ptr_range().end.offset_from(u.lpszUrlPath.0) as usize));
         let agent = HSTRING::from(concat!("Smooth-HTX/", env!("CARGO_PKG_VERSION")));
         let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_NO_PROXY, None, None, 0))?;
-        WinHttpSetTimeouts(s.0, 400, 400, 1000, 1500)?;
+        let recv_ms = if path.contains("toggle_ddl") || path.contains("toggle_preset") { 12_000 } else { 1500 };
+        WinHttpSetTimeouts(s.0, 400, 400, 1000, recv_ms)?;
         let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
         let flags = if u.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
         let method = if post_json.is_some() { w!("POST") } else { w!("GET") };

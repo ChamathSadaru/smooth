@@ -352,7 +352,7 @@ pub fn draw_embedded(ui: &mut Ui, mut a: Rect) {
     // DSP / APO Quick Toggles
     let dsp_tiles: [(char, &str, bool, bool, Act); 4] = [
         (g::BOLT, "Dolby Digital", !stereo && htx.ddl_active, !stereo, Act::HtxToggleDdl),
-        (g::APPS, "Upmixing", !stereo && htx.upmixing_active(), !stereo, Act::HtxToggleUpmix),
+        (g::APPS, "All-Ch Stereo", !stereo && htx.upmixing_active(), !stereo, Act::HtxToggleUpmix),
         (g::HEADPHONES, "8D Audio", !stereo && htx.eightd_active, !stereo, Act::HtxToggle8d),
         (g::VOLUME[3], "Speaker Test", st.htx_sweep.is_some(), true, Act::HtxSpeakerTest),
     ];
@@ -590,7 +590,7 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(4.0);
     let dsp_tiles: [(char, &str, bool, bool, Act); 4] = [
         (g::BOLT, "Dolby Digital", !stereo && htx.ddl_active, !stereo, Act::HtxToggleDdl),
-        (g::APPS, "Upmixing", !stereo && htx.upmixing_active(), !stereo, Act::HtxToggleUpmix),
+        (g::APPS, "All-Ch Stereo", !stereo && htx.upmixing_active(), !stereo, Act::HtxToggleUpmix),
         (g::HEADPHONES, "8D Audio", !stereo && htx.eightd_active, !stereo, Act::HtxToggle8d),
         (g::VOLUME[3], "Speaker Test", st.htx_sweep.is_some(), true, Act::HtxSpeakerTest),
     ];
