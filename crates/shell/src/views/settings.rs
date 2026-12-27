@@ -291,7 +291,11 @@ fn rows(l: &mut List, p: Page) {
                     let color = l.ui.c.text;
                     l.ui.right(&smooth_core::i18n::percent((strength * 100.0).round() as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
                 }
-                l.toggle("Follow theme colour", "Use Smooth's accent colour instead of amber", cfg.htx.follow_accent, |c| c.htx.follow_accent ^= true);
+                l.toggle("Follow theme colour", "Match speaker glow and cones to Smooth's accent colour", cfg.htx.follow_accent, |c| c.htx.follow_accent ^= true);
+                let preview = l.a.cut_top(146.0).inset(0.0, 4.0);
+                if !l.dry {
+                    super::htx::draw_preview(l.ui, preview);
+                }
             }
             if cfg.bar.all_screens {
                 l.section(tr("Per screen"));

@@ -15,12 +15,32 @@ const W: f32 = 424.0;
 const PAD: f32 = 16.0;
 const STAGE_H: f32 = 148.0;
 
+struct SpeakerSet<'a> {
+    tower: Option<&'a Rc<Bitmap>>,
+    center: Option<&'a Rc<Bitmap>>,
+    subwoofer: Option<&'a Rc<Bitmap>>,
+    surround: Option<&'a Rc<Bitmap>>,
+}
+
+struct PreviewSlot<'a> {
+    ch: u8,
+    label: &'static str,
+    bmp: Option<&'a Rc<Bitmap>>,
+    top_pad: f32,
+    sample_peak: f32,
+}
+
 struct StageAssets {
     tower: Option<Rc<Bitmap>>,
     center: Option<Rc<Bitmap>>,
     subwoofer: Option<Rc<Bitmap>>,
     surround: Option<Rc<Bitmap>>,
     boombox: Option<Rc<Bitmap>>,
+    tinted_key: Option<[u8; 3]>,
+    tinted_tower: Option<Rc<Bitmap>>,
+    tinted_center: Option<Rc<Bitmap>>,
+    tinted_subwoofer: Option<Rc<Bitmap>>,
+    tinted_surround: Option<Rc<Bitmap>>,
 }
 
 impl StageAssets {
@@ -35,8 +55,74 @@ impl StageAssets {
             subwoofer: dec(include_bytes!("../../assets/htx/subwoofer.png")),
             surround: dec(include_bytes!("../../assets/htx/surround_speaker.png")),
             boombox: dec(include_bytes!("../../assets/htx/party_boombox.png")),
+            tinted_key: None,
+            tinted_tower: None,
+            tinted_center: None,
+            tinted_subwoofer: None,
+            tinted_surround: None,
         }
     }
+
+    fn ensure_tint(&mut self, target: Color) {
+        let key = color_key(target);
+        if self.tinted_key == Some(key) {
+            return;
+        }
+        self.tinted_tower = self.tower.as_deref().map(|b| recolor_amber(b, target));
+        self.tinted_center = self.center.as_deref().map(|b| recolor_amber(b, target));
+        self.tinted_subwoofer = self.subwoofer.as_deref().map(|b| recolor_amber(b, target));
+        self.tinted_surround = self.surround.as_deref().map(|b| recolor_amber(b, target));
+        self.tinted_key = Some(key);
+    }
+
+    fn speakers(&mut self, accent: Option<Color>) -> SpeakerSet<'_> {
+        if let Some(target) = accent {
+            self.ensure_tint(target);
+            SpeakerSet { tower: self.tinted_tower.as_ref(), center: self.tinted_center.as_ref(), subwoofer: self.tinted_subwoofer.as_ref(), surround: self.tinted_surround.as_ref() }
+        } else {
+            SpeakerSet { tower: self.tower.as_ref(), center: self.center.as_ref(), subwoofer: self.subwoofer.as_ref(), surround: self.surround.as_ref() }
+        }
+    }
+}
+
+fn color_key(c: Color) -> [u8; 3] {
+    [(c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8]
+}
+
+/// Shift warm amber cone/ring pixels inside a premultiplied BGRA speaker bitmap
+/// toward `target`'s hue while keeping dark neutral cabinets and cool ports untouched.
+fn recolor_amber(src: &Bitmap, target: Color) -> Rc<Bitmap> {
+    let (th, ts, _) = target.hsl();
+    let out_s = if ts < 0.08 { ts } else { (ts * 0.98).max(0.55) };
+    let mut out = Vec::with_capacity(src.bgra.len());
+    for &[b, g, r, a] in src.bgra.as_chunks::<4>().0 {
+        if a == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        let af = a as f32 / 255.0;
+        let rf = (r as f32 / 255.0 / af).clamp(0.0, 1.0);
+        let gf = (g as f32 / 255.0 / af).clamp(0.0, 1.0);
+        let bf = (b as f32 / 255.0 / af).clamp(0.0, 1.0);
+        let max = rf.max(gf).max(bf);
+        let min = rf.min(gf).min(bf);
+        let chroma = max - min;
+        let sat = if max > 0.001 { chroma / max } else { 0.0 };
+        if chroma > 0.08 && rf > bf && gf >= bf * 0.9 {
+            let t = ((sat - 0.14) / 0.30).clamp(0.0, 1.0);
+            if t > 0.0 {
+                let lum = 0.5 * (max + min);
+                let shifted = Color::from_hsl(th, out_s, lum);
+                let nr = rf + (shifted.r - rf) * t;
+                let ng = gf + (shifted.g - gf) * t;
+                let nb = bf + (shifted.b - bf) * t;
+                out.extend_from_slice(&[(nb * af * 255.0).round().clamp(0.0, 255.0) as u8, (ng * af * 255.0).round().clamp(0.0, 255.0) as u8, (nr * af * 255.0).round().clamp(0.0, 255.0) as u8, a]);
+                continue;
+            }
+        }
+        out.extend_from_slice(&[b, g, r, a]);
+    }
+    Bitmap::new(src.w, src.h, out)
 }
 
 struct BassEnvelope {
@@ -111,7 +197,7 @@ thread_local! {
     static ENV: RefCell<BassEnvelope> = RefCell::new(BassEnvelope::default());
 }
 
-fn with_assets<R>(f: impl FnOnce(&StageAssets) -> R) -> R {
+fn with_assets<R>(f: impl FnOnce(&mut StageAssets) -> R) -> R {
     ASSETS.with(|cell| {
         let mut slot = cell.borrow_mut();
         let assets = slot.get_or_insert_with(StageAssets::load);
@@ -450,18 +536,14 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
         let gap = 6.0;
         let col_w = (inner.w - gap * 5.0) / 6.0;
         let amber = Color { r: 0.96, g: 0.62, b: 0.04, a: 1.0 }; // #f59e0b (HomeTheaterX neon amber)
-        let glow_base = if st.cfg.htx.follow_accent { c.accent } else { amber };
+        let follow = st.cfg.htx.follow_accent;
+        let glow_base = if follow { c.accent } else { amber };
         let glow_k = st.cfg.htx.glow_strength;
-        let warm_hi = if st.cfg.htx.follow_accent { c.accent.mix(c.text, 0.35) } else { Color { r: 1.0, g: 0.92, b: 0.55, a: 1.0 } };
+        let warm_hi = if follow { c.accent.mix(c.text, 0.35) } else { Color { r: 1.0, g: 0.92, b: 0.55, a: 1.0 } };
+        let spk = assets.speakers(follow.then_some(c.accent));
 
-        let slots: [(u8, &str, Option<&Rc<Bitmap>>, f32); 6] = [
-            (4, "SL", assets.surround.as_ref(), 38.0),
-            (0, "FL", assets.tower.as_ref(), 0.0),
-            (3, "SUB", assets.subwoofer.as_ref(), 14.0),
-            (2, "C", assets.center.as_ref(), 42.0),
-            (1, "FR", assets.tower.as_ref(), 0.0),
-            (5, "SR", assets.surround.as_ref(), 38.0),
-        ];
+        let slots: [(u8, &str, Option<&Rc<Bitmap>>, f32); 6] =
+            [(4, "SL", spk.surround, 38.0), (0, "FL", spk.tower, 0.0), (3, "SUB", spk.subwoofer, 14.0), (2, "C", spk.center, 42.0), (1, "FR", spk.tower, 0.0), (5, "SR", spk.surround, 38.0)];
 
         for (col_idx, (ch, label, bmp, top_pad)) in slots.into_iter().enumerate() {
             let r = rect(inner.x + col_idx as f32 * (col_w + gap), inner.y, col_w, inner.h);
@@ -568,6 +650,78 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
                 s.role = Role::Toggle(is_solo);
                 s.tip = Some(format!("{label}: {} (click to solo)", percent(vol)));
             }
+        }
+    });
+}
+
+/// Live 5.1 speaker preview card for Settings -> Bar -> HomeTheaterX so the user
+/// sees glow strength and theme colour matching immediately while adjusting controls.
+pub fn draw_preview(ui: &mut Ui, stage: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    ui.p.fill(stage, 14.0, c.well);
+
+    let dot_col = Color { r: 1.0, g: 1.0, b: 1.0, a: if c.dark { 0.055 } else { 0.10 } };
+    let mut gy = stage.y + 14.0;
+    while gy < stage.bottom() - 22.0 {
+        let mut gx = stage.x + 14.0;
+        while gx < stage.right() - 10.0 {
+            ui.p.circle(gx, gy, 0.9, dot_col);
+            gx += 18.0;
+        }
+        gy += 18.0;
+    }
+
+    let follow = st.cfg.htx.follow_accent;
+    let amber = Color { r: 0.96, g: 0.62, b: 0.04, a: 1.0 };
+    let glow_base = if follow { c.accent } else { amber };
+    let glow_k = st.cfg.htx.glow_strength;
+
+    ui.p.fill(rect(stage.x + 14.0, stage.bottom() - 22.0, stage.w - 28.0, 1.0), 0.5, glow_base.alpha(0.28));
+
+    with_assets(|assets| {
+        let deck_w = (stage.w - 20.0).min(416.0);
+        let inner = rect(stage.cx() - deck_w * 0.5, stage.y + 8.0, deck_w, stage.h - 16.0);
+        let gap = 6.0;
+        let col_w = (inner.w - gap * 5.0) / 6.0;
+        let spk = assets.speakers(follow.then_some(c.accent));
+
+        let slots = [
+            PreviewSlot { ch: 4, label: "SL", bmp: spk.surround, top_pad: 34.0, sample_peak: 0.64 },
+            PreviewSlot { ch: 0, label: "FL", bmp: spk.tower, top_pad: 0.0, sample_peak: 0.72 },
+            PreviewSlot { ch: 3, label: "SUB", bmp: spk.subwoofer, top_pad: 12.0, sample_peak: 0.78 },
+            PreviewSlot { ch: 2, label: "C", bmp: spk.center, top_pad: 38.0, sample_peak: 0.70 },
+            PreviewSlot { ch: 1, label: "FR", bmp: spk.tower, top_pad: 0.0, sample_peak: 0.72 },
+            PreviewSlot { ch: 5, label: "SR", bmp: spk.surround, top_pad: 34.0, sample_peak: 0.64 },
+        ];
+
+        for (col_idx, slot) in slots.into_iter().enumerate() {
+            let PreviewSlot { ch, label, bmp, top_pad, sample_peak } = slot;
+            let r = rect(inner.x + col_idx as f32 * (col_w + gap), inner.y, col_w, inner.h);
+            let base_h = (r.h - 20.0 - top_pad).max(20.0);
+            let base_w = r.w - 4.0;
+            let img_r = rect(r.cx() - base_w * 0.5, r.y + top_pad, base_w, base_h);
+
+            if glow_k > 0.001 {
+                let raw_a = (0.07 + sample_peak * 0.24).min(0.32);
+                let glow_a = (raw_a * glow_k).min(0.85);
+                let glow_scale = 0.94 + sample_peak * 0.16;
+                let rx = (img_r.w * 0.56 * glow_scale).max(14.0);
+                let ry = (img_r.h * 0.46 * glow_scale).max(16.0);
+                ui.p.radial_glow(img_r.cx(), img_r.cy(), rx, ry, glow_base.alpha(glow_a));
+            }
+
+            if let Some(b) = bmp {
+                ui.p.image_fit(b, img_r, 0.98);
+            }
+
+            if ch == 3 {
+                let cone_cx = img_r.cx();
+                let cone_cy = img_r.y + img_r.h * 0.30;
+                let cone_r = img_r.w.min(img_r.h * 0.5) * 0.34;
+                ui.p.arc(cone_cx, cone_cy, cone_r, 1.05, 0.0, 1.0, glow_base.alpha(0.56));
+            }
+
+            ui.center(label, rect(r.x, r.bottom() - 18.0, r.w, 16.0), 10.5, 600, c.dim);
         }
     });
 }
