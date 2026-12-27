@@ -461,14 +461,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             };
             f.icon(if htx.online && htx.muted { g::MUTE } else { g::SPEAKER }, 15.0, icon_col);
             f.gap(6.0);
-            if htx.online {
-                f.sized(&if htx.muted { tr("Muted").to_string() } else { percent(htx.master_volume) }, "100%", 12.5, 600, c.text);
-                if htx.any_dsp_active() {
-                    f.gap(6.0);
-                    f.add(6.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0, c.accent));
-                }
-            } else {
-                f.text("HTX", 12.0, 600, c.dim);
+            f.text("HTX", 12.5, 600, if htx.online { c.text } else { c.dim });
+            if htx.online && htx.any_dsp_active() {
+                f.gap(6.0);
+                f.add(6.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0, c.accent));
             }
         }
         _ => {}

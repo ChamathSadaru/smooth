@@ -339,15 +339,19 @@ pub fn draw_embedded(ui: &mut Ui, mut a: Rect) {
         a.cut_top(6.0);
     }
 
-    // Sound Profiles (Segmented Bar)
-    let profiles: Vec<(String, bool, Act)> = PROFILES.iter().map(|&p| (p.to_string(), htx.active_profile.eq_ignore_ascii_case(p), Act::HtxProfile(p.to_string()))).collect();
-    ui.segments(a.cut_top(34.0), &profiles);
+    // Sound Profiles (Segmented Bar — locked in Stereo 2.0 mode)
+    let stereo = htx.channel_count > 0 && htx.channel_count < 6;
+    if stereo {
+        draw_locked_profiles(ui, a.cut_top(34.0));
+    } else {
+        let profiles: Vec<(String, bool, Act)> = PROFILES.iter().map(|&p| (p.to_string(), htx.active_profile.eq_ignore_ascii_case(p), Act::HtxProfile(p.to_string()))).collect();
+        ui.segments(a.cut_top(34.0), &profiles);
+    }
     a.cut_top(10.0);
 
     // DSP / APO Quick Toggles
-    let stereo = htx.channel_count > 0 && htx.channel_count < 6;
     let dsp_tiles: [(char, &str, bool, bool, Act); 4] = [
-        (g::BOLT, "Dolby DDL", !stereo && htx.ddl_active, !stereo, Act::HtxToggleDdl),
+        (g::BOLT, "Dolby Digital", !stereo && htx.ddl_active, !stereo, Act::HtxToggleDdl),
         (g::APPS, "Upmixing", !stereo && htx.upmixing_active(), !stereo, Act::HtxToggleUpmix),
         (g::HEADPHONES, "8D Audio", !stereo && htx.eightd_active, !stereo, Act::HtxToggle8d),
         (g::VOLUME[3], "Speaker Test", st.htx_sweep.is_some(), true, Act::HtxSpeakerTest),
@@ -379,6 +383,10 @@ pub fn draw_embedded(ui: &mut Ui, mut a: Rect) {
         ui.center(name, rect(tile_r.x + 2.0, tile_r.bottom() - 20.0, tile_r.w - 4.0, 14.0), 10.5, 500, fg_lbl);
         if enabled {
             ui.spot(tile_r, name, 13.0, act).role = Role::Toggle(on);
+        } else {
+            let s = ui.spot(tile_r, name, 13.0, Act::None);
+            s.glow = None;
+            s.tip = Some(ONLY_51_TIP.into());
         }
     }
 }
@@ -468,11 +476,16 @@ pub fn draw(ui: &mut Ui) {
     let m_spot = ui.icon_button(mute_btn, if htx.muted { g::MUTE } else { g::VOLUME[3] }, if htx.muted { tr("Unmute") } else { tr("Mute") }, Act::HtxMute);
     m_spot.role = Role::Toggle(htx.muted);
 
-    // Sound Profiles (Segmented Bar)
+    // Sound Profiles (Segmented Bar — locked in Stereo 2.0 mode)
+    let stereo = htx.channel_count > 0 && htx.channel_count < 6;
     ui.text("Sound Profile", a.cut_top(20.0).inset(2.0, 0.0), 12.0, 600, c.dim);
     a.cut_top(4.0);
-    let profiles: Vec<(String, bool, Act)> = PROFILES.iter().map(|&p| (p.to_string(), htx.active_profile.eq_ignore_ascii_case(p), Act::HtxProfile(p.to_string()))).collect();
-    ui.segments(a.cut_top(34.0), &profiles);
+    if stereo {
+        draw_locked_profiles(ui, a.cut_top(34.0));
+    } else {
+        let profiles: Vec<(String, bool, Act)> = PROFILES.iter().map(|&p| (p.to_string(), htx.active_profile.eq_ignore_ascii_case(p), Act::HtxProfile(p.to_string()))).collect();
+        ui.segments(a.cut_top(34.0), &profiles);
+    }
     a.cut_top(10.0);
 
     // Per-Channel Faders (5.1 / 2.0)
@@ -539,7 +552,6 @@ pub fn draw(ui: &mut Ui) {
     }
 
     // Stereo Modes (full round circular buttons above DSP & Effects when in 2.0 stereo mode)
-    let stereo = htx.channel_count > 0 && htx.channel_count < 6;
     if stereo {
         ui.text("Stereo Modes", a.cut_top(20.0).inset(2.0, 0.0), 12.0, 600, c.dim);
         a.cut_top(4.0);
@@ -577,7 +589,7 @@ pub fn draw(ui: &mut Ui) {
     ui.text("DSP & Effects", a.cut_top(20.0).inset(2.0, 0.0), 12.0, 600, c.dim);
     a.cut_top(4.0);
     let dsp_tiles: [(char, &str, bool, bool, Act); 4] = [
-        (g::BOLT, "Dolby DDL", !stereo && htx.ddl_active, !stereo, Act::HtxToggleDdl),
+        (g::BOLT, "Dolby Digital", !stereo && htx.ddl_active, !stereo, Act::HtxToggleDdl),
         (g::APPS, "Upmixing", !stereo && htx.upmixing_active(), !stereo, Act::HtxToggleUpmix),
         (g::HEADPHONES, "8D Audio", !stereo && htx.eightd_active, !stereo, Act::HtxToggle8d),
         (g::VOLUME[3], "Speaker Test", st.htx_sweep.is_some(), true, Act::HtxSpeakerTest),
@@ -609,6 +621,10 @@ pub fn draw(ui: &mut Ui) {
         ui.center(name, rect(tile_r.x + 2.0, tile_r.bottom() - 22.0, tile_r.w - 4.0, 15.0), 10.5, 500, fg_lbl);
         if enabled {
             ui.spot(tile_r, name, 14.0, act).role = Role::Toggle(on);
+        } else {
+            let s = ui.spot(tile_r, name, 14.0, Act::None);
+            s.glow = None;
+            s.tip = Some(ONLY_51_TIP.into());
         }
     }
     a.cut_top(10.0);
@@ -668,6 +684,20 @@ fn draw_studio_fader(ui: &mut Ui, row: Rect, value: f32, fill_col: Color, locked
         sl.glow = None;
         sl.value = v;
     }
+}
+
+const ONLY_51_TIP: &str = "This feature works on 5.1 surround systems only";
+
+fn draw_locked_profiles(ui: &mut Ui, r: Rect) {
+    let c = ui.c;
+    ui.p.fill(r, 12.0, c.well);
+    let cells = r.inset(3.0, 3.0).columns(PROFILES.len(), 3.0);
+    for (label, cell) in PROFILES.iter().zip(cells) {
+        ui.center(label, cell.inset(4.0, 0.0), 12.0, 400, c.faint.alpha(0.50));
+    }
+    let s = ui.spot(r, "Sound Profile (5.1 only)", 12.0, Act::None);
+    s.glow = None;
+    s.tip = Some(ONLY_51_TIP.into());
 }
 
 fn draw_locked_master(ui: &mut Ui, r: Rect) {
