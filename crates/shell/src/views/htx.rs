@@ -640,16 +640,17 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
 
             let design = htx.stage_design.as_ref();
             let left_bmp = assets.resolve_svg(st, design.and_then(|d| d.left_svg.as_deref()), accent_opt, None);
-            let center_bmp = assets.resolve_svg(st, design.and_then(|d| d.center_svg.as_deref()), accent_opt, None);
+            let center_bmp = assets.resolve_svg(st, design.and_then(|d| d.center_svg.as_deref().or(d.svg.as_deref())), accent_opt, None);
             let right_bmp = assets.resolve_svg(st, design.and_then(|d| d.right_svg.as_deref()), accent_opt, None);
 
-            if left_bmp.is_some() || right_bmp.is_some() {
+            if left_bmp.is_some() || center_bmp.is_some() || right_bmp.is_some() {
                 let inner = stage.inset(14.0, 8.0);
                 let max_h = (floor_y - inner.y - 2.0).max(24.0);
                 let pieces: Vec<(&Rc<Bitmap>, f32, f32, f32)> = match (&left_bmp, &center_bmp, &right_bmp) {
                     (Some(l), Some(m), Some(r)) => vec![(l, 0.30, 0.96, p_l), (m, 0.40, 0.80, p), (r, 0.30, 0.96, p_r)],
                     (Some(l), None, Some(r)) => vec![(l, 0.48, 0.96, p_l), (r, 0.48, 0.96, p_r)],
-                    (Some(s), _, _) | (_, _, Some(s)) => vec![(s, 0.70, 0.96, p)],
+                    (None, Some(m), None) => vec![(m, 0.82, 0.96, p)],
+                    (Some(s), _, _) | (_, _, Some(s)) => vec![(s, 0.78, 0.96, p)],
                     _ => vec![],
                 };
                 let gap = 10.0;
