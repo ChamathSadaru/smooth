@@ -407,7 +407,7 @@ pub struct HtxCfg {
 
 impl HtxCfg {
     pub const GLOW_MIN: f32 = 0.0;
-    pub const GLOW_MAX: f32 = 1.5;
+    pub const GLOW_MAX: f32 = 3.0;
 }
 
 impl Default for HtxCfg {

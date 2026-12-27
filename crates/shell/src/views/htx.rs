@@ -579,8 +579,9 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
             if !offline && !sleeping && glow_k > 0.001 && (ch_peak > 0.01 || is_solo) {
                 let glow_col = if is_solo { c.accent } else { glow_base };
                 let raw_a = if is_solo { (0.20 + 0.24 * ch_peak).min(0.46) } else { (vol * 0.07 + ch_peak * 0.24).min(0.32) };
-                let glow_a = (raw_a * glow_k).min(0.85);
-                let glow_scale = 0.80 + vol * 0.14 + ch_peak * 0.16;
+                let glow_a = (raw_a * glow_k).min(0.95);
+                let radius_boost = 1.0 + (glow_k - 1.0).max(0.0) * 0.22;
+                let glow_scale = (0.80 + vol * 0.14 + ch_peak * 0.16) * radius_boost;
                 let rx = (img_r.w * 0.56 * glow_scale).max(14.0);
                 let ry = (img_r.h * 0.46 * glow_scale).max(16.0);
                 ui.p.radial_glow(img_r.cx(), img_r.cy(), rx, ry, glow_col.alpha(glow_a));
@@ -703,8 +704,9 @@ pub fn draw_preview(ui: &mut Ui, stage: Rect) {
 
             if glow_k > 0.001 {
                 let raw_a = (0.07 + sample_peak * 0.24).min(0.32);
-                let glow_a = (raw_a * glow_k).min(0.85);
-                let glow_scale = 0.94 + sample_peak * 0.16;
+                let glow_a = (raw_a * glow_k).min(0.95);
+                let radius_boost = 1.0 + (glow_k - 1.0).max(0.0) * 0.22;
+                let glow_scale = (0.94 + sample_peak * 0.16) * radius_boost;
                 let rx = (img_r.w * 0.56 * glow_scale).max(14.0);
                 let ry = (img_r.h * 0.46 * glow_scale).max(16.0);
                 ui.p.radial_glow(img_r.cx(), img_r.cy(), rx, ry, glow_base.alpha(glow_a));
