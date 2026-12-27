@@ -444,6 +444,11 @@ impl App {
             }
             Act::HtxSolo(ch) => {
                 self.st.htx.solo_channel = ch;
+                if ch == Some(3) {
+                    self.st.htx.bass_management = true;
+                } else if ch.is_none() {
+                    self.st.htx.bass_management = false;
+                }
                 let _ = self.to.htx.send(htx::Cmd::Solo(ch));
                 self.dirty |= topic::HTX;
             }

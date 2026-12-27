@@ -4,9 +4,11 @@ use crate::Post;
 use smooth_core::htx::{parse_status, HtxStatus};
 use std::ffi::c_void;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::E_INVALIDARG;
+use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_PURGE, SND_SYNC};
 use windows::Win32::Networking::WinHttp::*;
 
 #[derive(Clone, Debug)]
@@ -51,8 +53,8 @@ fn is_loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" || host == "[::1]"
 }
 
-/// Performs a GET or POST JSON request strictly against a loopback HomeTheaterX endpoint.
-fn request(base_url: &str, path: &str, post_json: Option<&str>) -> Result<String> {
+/// Performs a GET or POST request strictly against a loopback HomeTheaterX endpoint, returning raw bytes.
+fn request_bytes(base_url: &str, path: &str, post_json: Option<&str>, max_bytes: usize) -> Result<Vec<u8>> {
     let full = format!("{}{}", base_url.trim_end_matches('/'), path);
     unsafe {
         let wide: Vec<u16> = full.encode_utf16().collect();
@@ -94,13 +96,48 @@ fn request(base_url: &str, path: &str, post_json: Option<&str>) -> Result<String
         loop {
             let mut read = 0;
             WinHttpReadData(r.0, buf.as_mut_ptr() as _, buf.len() as u32, &mut read)?;
-            if read == 0 || out.len() > 256 * 1024 {
+            if read == 0 || out.len() >= max_bytes {
                 break;
             }
-            out.extend_from_slice(&buf[..read as usize]);
+            let take = (read as usize).min(max_bytes - out.len());
+            out.extend_from_slice(&buf[..take]);
         }
-        Ok(String::from_utf8_lossy(&out).into_owned())
+        Ok(out)
     }
+}
+
+/// Performs a GET or POST JSON request strictly against a loopback HomeTheaterX endpoint.
+fn request(base_url: &str, path: &str, post_json: Option<&str>) -> Result<String> {
+    let bytes = request_bytes(base_url, path, post_json, 256 * 1024)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn voice_path(ch: u8) -> Option<&'static str> {
+    match ch {
+        0 => Some("/audio/voice_front_left.wav"),
+        1 => Some("/audio/voice_front_right.wav"),
+        2 => Some("/audio/voice_center.wav"),
+        3 => Some("/audio/voice_subwoofer.wav"),
+        4 => Some("/audio/voice_surround_left.wav"),
+        5 => Some("/audio/voice_surround_right.wav"),
+        _ => None,
+    }
+}
+
+fn stop_voice() {
+    unsafe {
+        let _ = PlaySoundW(PCWSTR::null(), None, SND_PURGE);
+    }
+}
+
+fn play_voice(wav: Arc<Vec<u8>>) {
+    if wav.len() < 44 {
+        return;
+    }
+    stop_voice();
+    crate::util::thread("htx-voice", move || unsafe {
+        let _ = PlaySoundW(PCWSTR(wav.as_ptr() as *const u16), None, SND_MEMORY | SND_SYNC | SND_NODEFAULT);
+    });
 }
 
 fn fetch_status(base_url: &str) -> HtxStatus {
@@ -127,6 +164,7 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxStatus>) -
         let mut watch = false;
         let mut active = initial_active;
         let mut last = HtxStatus::offline();
+        let mut voice_cache: [Option<Arc<Vec<u8>>>; 6] = Default::default();
         let mut next = if active {
             Cmd::Refresh
         } else {
@@ -156,6 +194,7 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxStatus>) -
                 Cmd::SetUrl(u) => {
                     if *u != url {
                         url = u.clone();
+                        voice_cache = Default::default();
                         should_poll = active || watch;
                     }
                 }
@@ -178,10 +217,26 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxStatus>) -
                     should_poll = true;
                 }
                 Cmd::Solo(Some(ch)) => {
+                    let ch = *ch;
                     let _ = request(&url, "/api/solo/start", Some(&format!(r#"{{"channel":{ch}}}"#)));
+                    if ch == 3 {
+                        let _ = request(&url, "/api/apo/toggle_bass", Some(r#"{"enabled":true}"#));
+                    }
+                    if let Some(path) = voice_path(ch) {
+                        let idx = ch as usize;
+                        if voice_cache[idx].is_none() {
+                            if let Ok(bytes) = request_bytes(&url, path, None, 2 * 1024 * 1024) {
+                                voice_cache[idx] = Some(Arc::new(bytes));
+                            }
+                        }
+                        if let Some(wav) = &voice_cache[idx] {
+                            play_voice(Arc::clone(wav));
+                        }
+                    }
                     should_poll = true;
                 }
                 Cmd::Solo(None) => {
+                    stop_voice();
                     let _ = request(&url, "/api/solo/stop", Some("{}"));
                     should_poll = true;
                 }
