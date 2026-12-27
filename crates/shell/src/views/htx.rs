@@ -22,11 +22,20 @@ struct SpeakerSet<'a> {
     surround: Option<&'a Rc<Bitmap>>,
 }
 
+struct StageSlot<'a> {
+    ch: u8,
+    label: &'static str,
+    bmp: Option<&'a Rc<Bitmap>>,
+    weight: f32,
+    h_ratio: f32,
+}
+
 struct PreviewSlot<'a> {
     ch: u8,
     label: &'static str,
     bmp: Option<&'a Rc<Bitmap>>,
-    top_pad: f32,
+    weight: f32,
+    h_ratio: f32,
     sample_peak: f32,
 }
 
@@ -559,6 +568,14 @@ fn draw_locked_master(ui: &mut Ui, r: Rect) {
     ui.center("Control volume on your Home Theater", rect(r.x + 28.0, r.y, r.w - 40.0, r.h), 12.0, 500, c.dim);
 }
 
+/// Aspect-preserving rect whose bottom sits flush on `floor_y`.
+fn fit_bottom(b: &Bitmap, bounds: Rect, floor_y: f32) -> Rect {
+    let scale = (bounds.w / b.w.max(1) as f32).min(bounds.h / b.h.max(1) as f32);
+    let dw = b.w as f32 * scale;
+    let dh = b.h as f32 * scale;
+    rect(bounds.cx() - dw * 0.5, floor_y - dh, dw, dh)
+}
+
 fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
     let (st, c) = (ui.st, ui.c);
     let htx = &st.htx;
@@ -607,11 +624,13 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
             return;
         }
 
-        // Exact HomeTheaterX 6-column 5.1 layout (no DVD receiver):
+        // Exact HomeTheaterX 6-column 5.1 layout (no DVD receiver), bottom-aligned flush to the stage floor:
         // [SL] [FL] [SUB] [C] [FR] [SR]
         let inner = stage.inset(10.0, 8.0);
-        let gap = 6.0;
-        let col_w = (inner.w - gap * 5.0) / 6.0;
+        let gap = 5.0;
+        let avail_w = inner.w - gap * 5.0;
+        let floor_y = stage.bottom() - 23.0;
+        let max_stage_h = (floor_y - inner.y - 2.0).max(24.0);
         let amber = Color { r: 0.96, g: 0.62, b: 0.04, a: 1.0 }; // #f59e0b (HomeTheaterX neon amber)
         let follow = st.cfg.htx.follow_accent;
         let glow_base = if follow { c.accent } else { amber };
@@ -619,11 +638,22 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
         let warm_hi = if follow { c.accent.mix(c.text, 0.35) } else { Color { r: 1.0, g: 0.92, b: 0.55, a: 1.0 } };
         let spk = assets.speakers(follow.then_some(c.accent));
 
-        let slots: [(u8, &str, Option<&Rc<Bitmap>>, f32); 6] =
-            [(4, "SL", spk.surround, 38.0), (0, "FL", spk.tower, 0.0), (3, "SUB", spk.subwoofer, 14.0), (2, "C", spk.center, 42.0), (1, "FR", spk.tower, 0.0), (5, "SR", spk.surround, 38.0)];
+        // Proportional weights (sum = 6.0) + max heights so every cabinet sits flush on the floor line.
+        let slots = [
+            StageSlot { ch: 4, label: "SL", bmp: spk.surround, weight: 0.95, h_ratio: 0.56 },
+            StageSlot { ch: 0, label: "FL", bmp: spk.tower, weight: 0.85, h_ratio: 1.00 },
+            StageSlot { ch: 3, label: "SUB", bmp: spk.subwoofer, weight: 1.05, h_ratio: 0.80 },
+            StageSlot { ch: 2, label: "C", bmp: spk.center, weight: 1.35, h_ratio: 0.42 },
+            StageSlot { ch: 1, label: "FR", bmp: spk.tower, weight: 0.85, h_ratio: 1.00 },
+            StageSlot { ch: 5, label: "SR", bmp: spk.surround, weight: 0.95, h_ratio: 0.56 },
+        ];
 
-        for (col_idx, (ch, label, bmp, top_pad)) in slots.into_iter().enumerate() {
-            let r = rect(inner.x + col_idx as f32 * (col_w + gap), inner.y, col_w, inner.h);
+        let mut cur_x = inner.x;
+        for (col_idx, slot) in slots.into_iter().enumerate() {
+            let StageSlot { ch, label, bmp, weight, h_ratio } = slot;
+            let col_w = avail_w * (weight / 6.0);
+            let r = rect(cur_x, inner.y, col_w, inner.h);
+            cur_x += col_w + gap;
             let sleeping = !offline && htx.is_speaker_sleeping(ch as usize);
             let is_sweep = !offline && st.htx_sweep.is_some_and(|i| SWEEP_ORDER.get(i).copied() == Some(ch));
             let is_solo = !offline && (htx.solo_channel == Some(ch) || is_sweep);
@@ -635,11 +665,13 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
                 ui.p.fill(r.inset(1.0, 0.0), 10.0, c.accent.alpha(0.18));
             }
 
-            let base_h = (r.h - 22.0 - top_pad).max(20.0);
-            let base_w = r.w - 4.0;
-            // Fine-tuned hi-fi cabinet dynamics (subtle, realistic pulse without excessive shake):
-            // - Subwoofer: tight thump (+3.0%) + gentle micro-rumble (<= 0.55px)
-            // - Towers / Center / Surrounds: refined scale pulse (+2.2%..+2.8%)
+            let max_h = (max_stage_h * h_ratio).max(20.0);
+            let bounds = rect(r.x + 2.0, floor_y - max_h, (r.w - 4.0).max(16.0), max_h);
+            let base_r = match bmp {
+                Some(b) => fit_bottom(b, bounds, floor_y),
+                None => bounds,
+            };
+            // Fine-tuned hi-fi cabinet dynamics (subtle, realistic pulse anchored to the floor line):
             let (dx, dy, scale_mul) = if ch == 3 {
                 let s = if bass_level > 0.015 { bass_level * gain } else { 0.0 };
                 let jx = (t_sec * 34.0).sin() * s * 0.55;
@@ -649,9 +681,9 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
                 let mult = if matches!(ch, 4 | 5) { 0.022 } else { 0.028 };
                 (0.0, 0.0, 1.0 + ch_peak * mult)
             };
-            let sw = base_w * scale_mul;
-            let sh = base_h * scale_mul;
-            let img_r = rect(r.cx() - sw * 0.5 + dx, r.y + top_pad + (base_h - sh) * 0.5 + dy, sw, sh);
+            let sw = base_r.w * scale_mul;
+            let sh = base_r.h * scale_mul;
+            let img_r = rect(base_r.cx() - sw * 0.5 + dx, base_r.bottom() - sh + dy, sw, sh);
 
             // 1. Subtle ambient radial backlight strictly BEHIND active speakers
             if !offline && !sleeping && glow_k > 0.001 && (ch_peak > 0.01 || is_solo) {
@@ -760,25 +792,33 @@ pub fn draw_preview(ui: &mut Ui, stage: Rect) {
     with_assets(|assets| {
         let deck_w = (stage.w - 20.0).min(416.0);
         let inner = rect(stage.cx() - deck_w * 0.5, stage.y + 8.0, deck_w, stage.h - 16.0);
-        let gap = 6.0;
-        let col_w = (inner.w - gap * 5.0) / 6.0;
+        let gap = 5.0;
+        let avail_w = inner.w - gap * 5.0;
+        let floor_y = stage.bottom() - 23.0;
+        let max_stage_h = (floor_y - inner.y - 2.0).max(24.0);
         let spk = assets.speakers(follow.then_some(c.accent));
 
         let slots = [
-            PreviewSlot { ch: 4, label: "SL", bmp: spk.surround, top_pad: 34.0, sample_peak: 0.64 },
-            PreviewSlot { ch: 0, label: "FL", bmp: spk.tower, top_pad: 0.0, sample_peak: 0.72 },
-            PreviewSlot { ch: 3, label: "SUB", bmp: spk.subwoofer, top_pad: 12.0, sample_peak: 0.78 },
-            PreviewSlot { ch: 2, label: "C", bmp: spk.center, top_pad: 38.0, sample_peak: 0.70 },
-            PreviewSlot { ch: 1, label: "FR", bmp: spk.tower, top_pad: 0.0, sample_peak: 0.72 },
-            PreviewSlot { ch: 5, label: "SR", bmp: spk.surround, top_pad: 34.0, sample_peak: 0.64 },
+            PreviewSlot { ch: 4, label: "SL", bmp: spk.surround, weight: 0.95, h_ratio: 0.56, sample_peak: 0.64 },
+            PreviewSlot { ch: 0, label: "FL", bmp: spk.tower, weight: 0.85, h_ratio: 1.00, sample_peak: 0.72 },
+            PreviewSlot { ch: 3, label: "SUB", bmp: spk.subwoofer, weight: 1.05, h_ratio: 0.80, sample_peak: 0.78 },
+            PreviewSlot { ch: 2, label: "C", bmp: spk.center, weight: 1.35, h_ratio: 0.42, sample_peak: 0.70 },
+            PreviewSlot { ch: 1, label: "FR", bmp: spk.tower, weight: 0.85, h_ratio: 1.00, sample_peak: 0.72 },
+            PreviewSlot { ch: 5, label: "SR", bmp: spk.surround, weight: 0.95, h_ratio: 0.56, sample_peak: 0.64 },
         ];
 
-        for (col_idx, slot) in slots.into_iter().enumerate() {
-            let PreviewSlot { ch, label, bmp, top_pad, sample_peak } = slot;
-            let r = rect(inner.x + col_idx as f32 * (col_w + gap), inner.y, col_w, inner.h);
-            let base_h = (r.h - 20.0 - top_pad).max(20.0);
-            let base_w = r.w - 4.0;
-            let img_r = rect(r.cx() - base_w * 0.5, r.y + top_pad, base_w, base_h);
+        let mut cur_x = inner.x;
+        for slot in slots {
+            let PreviewSlot { ch, label, bmp, weight, h_ratio, sample_peak } = slot;
+            let col_w = avail_w * (weight / 6.0);
+            let r = rect(cur_x, inner.y, col_w, inner.h);
+            cur_x += col_w + gap;
+            let max_h = (max_stage_h * h_ratio).max(20.0);
+            let bounds = rect(r.x + 2.0, floor_y - max_h, (r.w - 4.0).max(16.0), max_h);
+            let img_r = match bmp {
+                Some(b) => fit_bottom(b, bounds, floor_y),
+                None => bounds,
+            };
 
             if glow_k > 0.001 {
                 let raw_a = (0.07 + sample_peak * 0.24).min(0.32);
