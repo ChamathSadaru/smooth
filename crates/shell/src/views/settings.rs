@@ -281,6 +281,18 @@ fn rows(l: &mut List, p: Page) {
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
+            if cfg.bar.order.contains(&Island::HomeTheater) {
+                l.section("HomeTheaterX");
+                if let Some(q) = l.row("Speaker glow", "Backlight intensity behind active speakers", 250.0) {
+                    let strength = cfg.htx.glow_strength;
+                    let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                    let range = HtxCfg::GLOW_MAX - HtxCfg::GLOW_MIN;
+                    l.ui.slider(slider, (strength - HtxCfg::GLOW_MIN) / range, None, "Speaker glow", Slide::HtxGlow);
+                    let color = l.ui.c.text;
+                    l.ui.right(&smooth_core::i18n::percent((strength * 100.0).round() as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+                }
+                l.toggle("Follow theme colour", "Use Smooth's accent colour instead of amber", cfg.htx.follow_accent, |c| c.htx.follow_accent ^= true);
+            }
             if cfg.bar.all_screens {
                 l.section(tr("Per screen"));
                 l.note(tr("Choose which screen each island appears on."));

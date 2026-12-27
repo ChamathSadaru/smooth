@@ -399,11 +399,20 @@ pub struct HtxCfg {
     pub url: String,
     /// Optional path to launch HomeTheaterX when offline.
     pub app_path: String,
+    /// Speaker backlight glow strength (`0.0` off – `1.5` strong, `1.0` default).
+    pub glow_strength: f32,
+    /// Use Smooth's active theme accent colour for speaker glow instead of amber.
+    pub follow_accent: bool,
+}
+
+impl HtxCfg {
+    pub const GLOW_MIN: f32 = 0.0;
+    pub const GLOW_MAX: f32 = 1.5;
 }
 
 impl Default for HtxCfg {
     fn default() -> Self {
-        Self { url: "http://127.0.0.1:5000".into(), app_path: String::new() }
+        Self { url: "http://127.0.0.1:5000".into(), app_path: String::new(), glow_strength: 1.0, follow_accent: false }
     }
 }
 
@@ -585,6 +594,7 @@ impl Config {
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        self.htx.glow_strength = if self.htx.glow_strength.is_finite() { self.htx.glow_strength.clamp(HtxCfg::GLOW_MIN, HtxCfg::GLOW_MAX) } else { 1.0 };
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };

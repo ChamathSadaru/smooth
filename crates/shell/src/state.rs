@@ -132,6 +132,7 @@ pub enum Slide {
     IconSize,
     HtxMaster,
     HtxChannel(u8),
+    HtxGlow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

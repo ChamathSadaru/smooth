@@ -427,8 +427,10 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
             let rx_jit = (t_sec * 34.0).sin() * p * 0.45;
             let ry_jit = (t_sec * 42.0).sin() * p * 0.25;
             let img_r = rect(stage.x + 16.0 - grow + rx_jit, stage.y + 8.0 - grow + ry_jit, stage.w - 32.0 + grow * 2.0, stage.h - 32.0 + grow * 2.0);
-            if p > 0.03 {
-                ui.p.radial_glow(img_r.cx(), img_r.cy(), img_r.w * 0.42, img_r.h * 0.52, c.accent.alpha(0.18 + 0.36 * p));
+            let glow_k = st.cfg.htx.glow_strength;
+            let boom_col = if st.cfg.htx.follow_accent { c.accent } else { Color { r: 0.96, g: 0.62, b: 0.04, a: 1.0 } };
+            if p > 0.03 && glow_k > 0.001 {
+                ui.p.radial_glow(img_r.cx(), img_r.cy(), img_r.w * 0.42, img_r.h * 0.52, boom_col.alpha(((0.14 + 0.24 * p) * glow_k).min(0.85)));
             }
             if let Some(bmp) = &assets.boombox {
                 let op = if htx.muted { 0.35 } else { 0.96 };
@@ -448,7 +450,9 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
         let gap = 6.0;
         let col_w = (inner.w - gap * 5.0) / 6.0;
         let amber = Color { r: 0.96, g: 0.62, b: 0.04, a: 1.0 }; // #f59e0b (HomeTheaterX neon amber)
-        let warm_hi = Color { r: 1.0, g: 0.92, b: 0.55, a: 1.0 };
+        let glow_base = if st.cfg.htx.follow_accent { c.accent } else { amber };
+        let glow_k = st.cfg.htx.glow_strength;
+        let warm_hi = if st.cfg.htx.follow_accent { c.accent.mix(c.text, 0.35) } else { Color { r: 1.0, g: 0.92, b: 0.55, a: 1.0 } };
 
         let slots: [(u8, &str, Option<&Rc<Bitmap>>, f32); 6] = [
             (4, "SL", assets.surround.as_ref(), 38.0),
@@ -490,9 +494,10 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
             let img_r = rect(r.cx() - sw * 0.5 + dx, r.y + top_pad + (base_h - sh) * 0.5 + dy, sw, sh);
 
             // 1. Subtle ambient radial backlight strictly BEHIND active speakers
-            if !offline && !sleeping && (ch_peak > 0.01 || is_solo) {
-                let glow_col = if is_solo { c.accent } else { amber };
-                let glow_a = if is_solo { (0.20 + 0.24 * ch_peak).min(0.46) } else { (vol * 0.07 + ch_peak * 0.24).min(0.32) };
+            if !offline && !sleeping && glow_k > 0.001 && (ch_peak > 0.01 || is_solo) {
+                let glow_col = if is_solo { c.accent } else { glow_base };
+                let raw_a = if is_solo { (0.20 + 0.24 * ch_peak).min(0.46) } else { (vol * 0.07 + ch_peak * 0.24).min(0.32) };
+                let glow_a = (raw_a * glow_k).min(0.85);
                 let glow_scale = 0.80 + vol * 0.14 + ch_peak * 0.16;
                 let rx = (img_r.w * 0.56 * glow_scale).max(14.0);
                 let ry = (img_r.h * 0.46 * glow_scale).max(16.0);
@@ -523,15 +528,15 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
 
                 if sub_e > 0.015 {
                     let stroke_w = 0.55 + sub_e * 0.85;
-                    ui.p.arc(cone_cx, cone_cy, cone_r, stroke_w, 0.0, 1.0, amber.alpha((0.18 + sub_e * 0.52).min(0.72)));
+                    ui.p.arc(cone_cx, cone_cy, cone_r, stroke_w, 0.0, 1.0, glow_base.alpha((0.18 + sub_e * 0.52).min(0.72)));
                 }
 
-                if kick_e > 0.03 {
+                if kick_e > 0.03 && glow_k > 0.001 {
                     let port_y = img_r.y + img_r.h * 0.72;
                     let r1_w = img_r.w * 0.22;
                     let r2_w = img_r.w * 0.30;
-                    ui.p.radial_glow(cone_cx, port_y + kick_e * 4.5, r1_w, 2.2 + kick_e * 1.4, warm_hi.alpha((kick_e * 0.38).min(0.48)));
-                    ui.p.radial_glow(cone_cx, port_y + kick_e * 9.0, r2_w, 2.6 + kick_e * 1.8, amber.alpha((kick_e * 0.24).min(0.35)));
+                    ui.p.radial_glow(cone_cx, port_y + kick_e * 4.5, r1_w, 2.2 + kick_e * 1.4, warm_hi.alpha((kick_e * 0.38 * glow_k).min(0.75)));
+                    ui.p.radial_glow(cone_cx, port_y + kick_e * 9.0, r2_w, 2.6 + kick_e * 1.8, glow_base.alpha((kick_e * 0.24 * glow_k).min(0.55)));
                 }
             }
 
