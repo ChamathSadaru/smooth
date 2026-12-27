@@ -840,7 +840,7 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
         ];
 
         let mut cur_x = inner.x;
-        for (col_idx, slot) in slots.into_iter().enumerate() {
+        for slot in slots {
             let StageSlot { ch, label, bmp, weight, h_ratio } = slot;
             let col_w = avail_w * (weight / 6.0);
             let r = rect(cur_x, inner.y, col_w, inner.h);
@@ -922,13 +922,6 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
                     ui.p.radial_glow(cone_cx, port_y + kick_e * 4.5, r1_w, 2.2 + kick_e * 1.4, warm_hi.alpha((kick_e * 0.38 * glow_k).min(0.75)));
                     ui.p.radial_glow(cone_cx, port_y + kick_e * 9.0, r2_w, 2.6 + kick_e * 1.8, glow_base.alpha((kick_e * 0.24 * glow_k).min(0.55)));
                 }
-            }
-
-            // 4. Signature HomeTheaterX floating `z z` sleep animation when a speaker is idle/muted
-            if sleeping {
-                let drift = (t_sec * 1.6 + col_idx as f32 * 0.8).sin() * 2.5;
-                ui.center("z", rect(img_r.right() - 10.0, img_r.y - 4.0 + drift, 12.0, 12.0), 9.0, 600, c.faint);
-                ui.center("z", rect(img_r.right() - 4.0, img_r.y - 12.0 - drift * 0.7, 12.0, 12.0), 10.5, 600, c.faint.alpha(0.55));
             }
 
             let lbl_r = rect(r.x, r.bottom() - 18.0, r.w, 16.0);
