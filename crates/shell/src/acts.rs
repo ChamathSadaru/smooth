@@ -11,7 +11,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, htx, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -428,6 +428,67 @@ impl App {
                 crate::pick::colour(&self.link);
             }
             Act::Quit => self.quit(),
+            Act::HtxMute => {
+                self.st.htx.muted = !self.st.htx.muted;
+                let _ = self.to.htx.send(htx::Cmd::ToggleMute);
+                self.dirty |= topic::HTX;
+            }
+            Act::HtxResetBalance => {
+                self.st.htx.channel_volumes.fill(1.0);
+                self.st.htx.solo_channel = None;
+                self.st.htx.bass_management = false;
+                self.st.htx.eightd_active = false;
+                self.st.htx.sixteend_active = false;
+                let _ = self.to.htx.send(htx::Cmd::ResetBalance);
+                self.dirty |= topic::HTX;
+            }
+            Act::HtxSolo(ch) => {
+                self.st.htx.solo_channel = ch;
+                let _ = self.to.htx.send(htx::Cmd::Solo(ch));
+                self.dirty |= topic::HTX;
+            }
+            Act::HtxProfile(p) => {
+                self.st.htx.active_profile = p.clone();
+                let _ = self.to.htx.send(htx::Cmd::ApplyProfile(p));
+                self.dirty |= topic::HTX;
+            }
+            Act::HtxToggleDdl => {
+                self.st.htx.ddl_active = !self.st.htx.ddl_active;
+                let _ = self.to.htx.send(htx::Cmd::ToggleDdl);
+                self.dirty |= topic::HTX;
+            }
+            Act::HtxToggleBass => {
+                let next = !self.st.htx.bass_management;
+                self.st.htx.bass_management = next;
+                let _ = self.to.htx.send(htx::Cmd::ToggleBass(next));
+                self.dirty |= topic::HTX;
+            }
+            Act::HtxToggle8d => {
+                let next = !self.st.htx.eightd_active;
+                self.st.htx.eightd_active = next;
+                if next {
+                    self.st.htx.sixteend_active = false;
+                }
+                let _ = self.to.htx.send(htx::Cmd::Toggle8d(next));
+                self.dirty |= topic::HTX;
+            }
+            Act::HtxToggle16d => {
+                let next = !self.st.htx.sixteend_active;
+                self.st.htx.sixteend_active = next;
+                if next {
+                    self.st.htx.eightd_active = false;
+                }
+                let _ = self.to.htx.send(htx::Cmd::Toggle16d(next));
+                self.dirty |= topic::HTX;
+            }
+            Act::HtxLaunch => {
+                let target = if !self.st.cfg.htx.app_path.is_empty() { self.st.cfg.htx.app_path.clone() } else { self.st.cfg.htx.url.clone() };
+                self.expect();
+                self.close(false);
+                util::thread("htx-open", move || {
+                    util::open(&target);
+                });
+            }
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
                 pids.dedup();

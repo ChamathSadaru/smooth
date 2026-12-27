@@ -137,6 +137,7 @@ pub enum Island {
     Github,
     ScreenTime,
     Wallpaper,
+    HomeTheater,
     Tray,
     ShowDesktop,
 }
@@ -154,6 +155,7 @@ impl Island {
         Island::Github,
         Island::ScreenTime,
         Island::Wallpaper,
+        Island::HomeTheater,
         Island::Tray,
         Island::ShowDesktop,
     ];
@@ -176,6 +178,7 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub htx: HtxCfg,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -389,6 +392,21 @@ pub struct Ai {
     pub accounts: BTreeMap<String, Seat>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HtxCfg {
+    /// Local HomeTheaterX HTTP API base URL (loopback only).
+    pub url: String,
+    /// Optional path to launch HomeTheaterX when offline.
+    pub app_path: String,
+}
+
+impl Default for HtxCfg {
+    fn default() -> Self {
+        Self { url: "http://127.0.0.1:5000".into(), app_path: String::new() }
+    }
+}
+
 impl Default for General {
     fn default() -> Self {
         Self {
@@ -537,6 +555,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            htx: section(&t, "htx"),
         };
         c.repair();
         c

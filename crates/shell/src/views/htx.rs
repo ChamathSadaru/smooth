@@ -1,0 +1,600 @@
+//! HomeTheaterX native glass control panel with interactive 5.1 / 2.0 Speaker Deck Stage.
+//! Connects to the local HomeTheaterX backend for 5.1 channel levels, profiles, and DSP/APO toggles.
+use super::bar::percent;
+use crate::state::*;
+use crate::ui::*;
+use smooth_compose::Bitmap;
+use smooth_core::color::Color;
+use smooth_core::htx::PROFILES;
+use smooth_core::i18n::tr;
+use smooth_core::{rect, Rect};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const W: f32 = 424.0;
+const PAD: f32 = 16.0;
+const STAGE_H: f32 = 148.0;
+
+struct StageAssets {
+    tower: Option<Rc<Bitmap>>,
+    center: Option<Rc<Bitmap>>,
+    subwoofer: Option<Rc<Bitmap>>,
+    surround: Option<Rc<Bitmap>>,
+    boombox: Option<Rc<Bitmap>>,
+}
+
+impl StageAssets {
+    fn load() -> Self {
+        let dec = |bytes: &[u8]| -> Option<Rc<Bitmap>> {
+            let p = smooth_platform::image::decode(bytes, 0).ok()?;
+            Some(Bitmap::new(p.w, p.h, p.bgra))
+        };
+        Self {
+            tower: dec(include_bytes!("../../assets/htx/tower_speaker.png")),
+            center: dec(include_bytes!("../../assets/htx/center_speaker.png")),
+            subwoofer: dec(include_bytes!("../../assets/htx/subwoofer.png")),
+            surround: dec(include_bytes!("../../assets/htx/surround_speaker.png")),
+            boombox: dec(include_bytes!("../../assets/htx/party_boombox.png")),
+        }
+    }
+}
+
+struct BassEnvelope {
+    level: f32,
+    kick: f32,
+    prev_bass: f32,
+    ch_peaks: [f32; 6],
+    started: std::time::Instant,
+    last: std::time::Instant,
+}
+
+impl Default for BassEnvelope {
+    fn default() -> Self {
+        let now = std::time::Instant::now();
+        Self { level: 0.0, kick: 0.0, prev_bass: 0.0, ch_peaks: [0.0; 6], started: now, last: now }
+    }
+}
+
+impl BassEnvelope {
+    /// Mirrors HomeTheaterX's `BassEnvelope` (12ms attack / 130ms release + 10ms/90ms kick onset).
+    fn step(&mut self, levels: [f32; 5], muted: bool, bass_mgmt: bool) -> (f32, f32, f32, [f32; 6]) {
+        let now = std::time::Instant::now();
+        let dt = now.saturating_duration_since(self.last).as_secs_f32().clamp(0.004, 0.1);
+        self.last = now;
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
+
+        if muted {
+            self.level = 0.0;
+            self.kick = 0.0;
+            self.prev_bass = 0.0;
+            self.ch_peaks = [0.0; 6];
+            return (elapsed, 0.0, 0.0, self.ch_peaks);
+        }
+
+        let raw_bass = ((levels[0] * 1.15 + levels[1] * 0.25) * if bass_mgmt { 1.25 } else { 1.0 }).clamp(0.0, 1.0);
+        let onset = ((raw_bass - self.prev_bass).max(0.0) * 2.4).clamp(0.0, 1.0);
+        self.prev_bass = raw_bass;
+
+        let tau = if raw_bass > self.level { 0.012 } else { 0.13 };
+        self.level += (raw_bass - self.level) * (1.0 - (-dt / tau).exp());
+        if self.level < 0.0005 {
+            self.level = 0.0;
+        }
+
+        let k_tau = if onset > self.kick { 0.010 } else { 0.090 };
+        self.kick += (onset - self.kick) * (1.0 - (-dt / k_tau).exp());
+        if self.kick < 0.0005 {
+            self.kick = 0.0;
+        }
+
+        let targets = [
+            (levels[1] * 0.75 + levels[2] * 0.35).clamp(0.0, 1.0), // 0: FL
+            (levels[2] * 0.70 + levels[1] * 0.40).clamp(0.0, 1.0), // 1: FR
+            (levels[2] * 0.85 + levels[3] * 0.25).clamp(0.0, 1.0), // 2: C
+            self.level,                                            // 3: SUB
+            (levels[3] * 0.80 + levels[4] * 0.30).clamp(0.0, 1.0), // 4: SL
+            (levels[4] * 0.80 + levels[3] * 0.30).clamp(0.0, 1.0), // 5: SR
+        ];
+        for i in 0..6 {
+            let ct = if targets[i] > self.ch_peaks[i] { 0.018 } else { 0.11 };
+            self.ch_peaks[i] += (targets[i] - self.ch_peaks[i]) * (1.0 - (-dt / ct).exp());
+            if self.ch_peaks[i] < 0.0005 {
+                self.ch_peaks[i] = 0.0;
+            }
+        }
+        (elapsed, self.level, self.kick, self.ch_peaks)
+    }
+}
+
+thread_local! {
+    static ASSETS: RefCell<Option<StageAssets>> = const { RefCell::new(None) };
+    static ENV: RefCell<BassEnvelope> = RefCell::new(BassEnvelope::default());
+}
+
+fn with_assets<R>(f: impl FnOnce(&StageAssets) -> R) -> R {
+    ASSETS.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let assets = slot.get_or_insert_with(StageAssets::load);
+        f(assets)
+    })
+}
+
+#[allow(dead_code)]
+pub fn embedded_height(st: &State) -> f32 {
+    if !st.htx.online {
+        // Stage (128) + gap (8) + status (22) + gap (8) + launch button (36)
+        202.0
+    } else {
+        let sub_h = if st.htx.channel_volumes.len() > 3 { 34.0 + 6.0 } else { 0.0 };
+        // Header (28) + gap (8) + Stage (140) + gap (10) + Master (36) + gap (8) + SUB + Profiles (34) + gap (10) + DSP tiles (54)
+        328.0 + sub_h
+    }
+}
+
+/// Compact HomeTheaterX speaker deck + controls embedded inside the Home / Music popup.
+#[allow(dead_code)]
+pub fn draw_embedded(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let htx = &st.htx;
+
+    if !htx.online {
+        let stage = a.cut_top(128.0);
+        a.cut_top(8.0);
+        draw_stage(ui, stage, true);
+        let foot = a.cut_bottom(36.0);
+        a.cut_bottom(8.0);
+        ui.center("HomeTheaterX is offline", a, 12.5, 500, c.dim);
+        ui.button(foot, Some(g::PLAY), "Launch HomeTheaterX", Kind::Primary, Act::HtxLaunch);
+        return;
+    }
+
+    // Compact header with device name, layout badge, and open button
+    let mut head = a.cut_top(28.0);
+    a.cut_top(8.0);
+    let open_btn = head.cut_right(30.0).center(28.0, 28.0);
+    ui.icon_button(open_btn, g::WINDOW, "Open HomeTheaterX", Act::HtxLaunch).tip = Some("Open HomeTheaterX".into());
+    head.cut_right(6.0);
+
+    let badge = htx.layout_badge();
+    let bw = ui.p.measure(badge, 11.0, 600) + 14.0;
+    let br = head.cut_right(bw).center(bw, 20.0);
+    ui.p.fill(br, 10.0, c.accent.alpha(0.22));
+    ui.center(badge, br, 11.0, 600, c.accent);
+    head.cut_right(8.0);
+
+    if htx.solo_channel.is_some() {
+        let clear_w = ui.p.measure("Clear Solo", 11.0, 600) + 14.0;
+        ui.button(head.cut_right(clear_w).center(clear_w, 22.0), None, "Clear Solo", Kind::Quiet, Act::HtxSolo(None));
+        head.cut_right(6.0);
+    }
+
+    ui.p.icon(g::SPEAKER, head.cut_left(20.0), 15.0, c.accent);
+    head.cut_left(6.0);
+    let title = if !htx.active_device.is_empty() { htx.active_device.as_str() } else { "HomeTheaterX" };
+    ui.text(title, head, 13.5, 600, c.text);
+
+    // Interactive 5.1 / 2.0 Speaker Deck Stage
+    let stage = a.cut_top(140.0);
+    a.cut_top(10.0);
+    draw_stage(ui, stage, false);
+
+    // Master Volume Slider + Mute Toggle
+    let mut master = a.cut_top(36.0);
+    a.cut_top(8.0);
+    let mute_btn = master.cut_right(36.0);
+    master.cut_right(6.0);
+    let vol_val = if htx.muted { 0.0 } else { htx.master_volume };
+    let vol_glyph = if htx.muted || vol_val < 0.01 {
+        g::MUTE
+    } else if vol_val < 0.33 {
+        g::VOLUME[1]
+    } else if vol_val < 0.66 {
+        g::VOLUME[2]
+    } else {
+        g::VOLUME[3]
+    };
+    ui.slider(master, vol_val, Some(vol_glyph), "Master Volume", Slide::HtxMaster);
+    let m_spot = ui.icon_button(mute_btn, if htx.muted { g::MUTE } else { g::VOLUME[3] }, if htx.muted { tr("Unmute") } else { tr("Mute") }, Act::HtxMute);
+    m_spot.role = Role::Toggle(htx.muted);
+
+    // Quick Subwoofer Level Slider (unlocked via Equalizer APO)
+    if let Some(&sub_vol) = htx.channel_volumes.get(3) {
+        let mut row = a.cut_top(34.0).inset(2.0, 1.0);
+        let is_solo = htx.solo_channel == Some(3);
+        let pill = row.cut_left(44.0).center(42.0, 22.0);
+        ui.p.fill(pill, 7.0, if is_solo { c.accent } else { c.card });
+        ui.center("SUB", pill, 11.0, 600, if is_solo { c.on_accent } else { c.text });
+        let solo_act = if is_solo { Act::HtxSolo(None) } else { Act::HtxSolo(Some(3)) };
+        ui.spot(pill, "Solo SUB", 7.0, solo_act).role = Role::Toggle(is_solo);
+
+        row.cut_left(8.0);
+        ui.right(&percent(sub_vol), row.cut_right(42.0), 11.5, 600, c.dim);
+        row.cut_right(8.0);
+
+        let v = sub_vol.clamp(0.0, 1.0);
+        let bar = rect(row.x, row.cy() - 3.0, row.w, 6.0);
+        ui.p.fill(bar, 3.0, c.track);
+        let fill_col = if is_solo { c.warn } else { c.accent };
+        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(6.0), 6.0), 3.0, fill_col);
+        ui.p.circle(bar.x + 6.0 + (bar.w - 12.0) * v, bar.cy(), 6.0, fill_col.mix(c.text, 0.35));
+        let sl = ui.spot(row, "SUB Volume", 0.0, Act::Slide(Slide::HtxChannel(3)));
+        sl.role = Role::Slider;
+        sl.glow = None;
+        sl.value = v;
+        a.cut_top(6.0);
+    }
+
+    // Sound Profiles (Segmented Bar)
+    let profiles: Vec<(String, bool, Act)> = PROFILES.iter().map(|&p| (p.to_string(), htx.active_profile.eq_ignore_ascii_case(p), Act::HtxProfile(p.to_string()))).collect();
+    ui.segments(a.cut_top(34.0), &profiles);
+    a.cut_top(10.0);
+
+    // DSP / APO Quick Toggles
+    let dsp_tiles: [(char, &str, bool, Act); 4] = [
+        (g::BOLT, "Dolby DDL", htx.ddl_active, Act::HtxToggleDdl),
+        (g::SPEAKER, "Bass Mgmt", htx.bass_management, Act::HtxToggleBass),
+        (g::HEADPHONES, "8D Audio", htx.eightd_active, Act::HtxToggle8d),
+        (g::SPEED, "16D Audio", htx.sixteend_active, Act::HtxToggle16d),
+    ];
+    for (tile_r, (gl, name, on, act)) in a.cut_top(54.0).columns(4, 8.0).into_iter().zip(dsp_tiles) {
+        ui.p.fill(tile_r, 13.0, if on { c.accent } else { c.card });
+        ui.p.icon(gl, rect(tile_r.x, tile_r.y + 6.0, tile_r.w, 20.0), 15.0, if on { c.on_accent } else { c.text });
+        ui.center(name, rect(tile_r.x + 2.0, tile_r.bottom() - 20.0, tile_r.w - 4.0, 14.0), 10.5, 500, if on { c.on_accent } else { c.dim });
+        ui.spot(tile_r, name, 13.0, act).role = Role::Toggle(on);
+    }
+}
+
+pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let h = if !st.htx.online {
+        280.0
+    } else {
+        let ch_count = st.htx.channel_volumes.len().min(8) as f32;
+        let channels_h = if ch_count > 0.0 { 24.0 + ch_count * 34.0 + 10.0 } else { 0.0 };
+        // Header + Stage + Master + Profiles + Channels + DSP grid + Footer
+        PAD * 2.0 + 44.0 + STAGE_H + 12.0 + 48.0 + 66.0 + channels_h + 92.0 + 38.0
+    };
+    (W, h.min(ctx.h - 48.0))
+}
+
+pub fn draw(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let htx = &st.htx;
+    let mut a = ui.p.area().inset(PAD, PAD);
+
+    // Header: Receiver name, channel layout badge, and open full app button
+    let mut head = a.cut_top(34.0);
+    a.cut_top(10.0);
+    let open_btn = head.cut_right(34.0).center(32.0, 32.0);
+    ui.icon_button(open_btn, g::WINDOW, "Open HomeTheaterX", Act::HtxLaunch).tip = Some("Open HomeTheaterX".into());
+    head.cut_right(6.0);
+
+    if htx.online {
+        let badge = htx.layout_badge();
+        let bw = ui.p.measure(badge, 11.0, 600) + 16.0;
+        let br = head.cut_right(bw).center(bw, 22.0);
+        ui.p.fill(br, 11.0, c.accent.alpha(0.22));
+        ui.center(badge, br, 11.0, 600, c.accent);
+        head.cut_right(8.0);
+    }
+
+    ui.p.icon(g::SPEAKER, head.cut_left(22.0), 16.0, if htx.online { c.accent } else { c.faint });
+    head.cut_left(8.0);
+    let title = if htx.online && !htx.active_device.is_empty() { htx.active_device.as_str() } else { "HomeTheaterX" };
+    ui.text(title, head, 14.5, 600, c.text);
+
+    if !htx.online {
+        // Show dimmed preview stage even when offline
+        let stage = a.cut_top(122.0);
+        a.cut_top(8.0);
+        draw_stage(ui, stage, true);
+        let foot = a.cut_bottom(36.0);
+        a.cut_bottom(6.0);
+        ui.center("HomeTheaterX is offline", a, 12.5, 500, c.dim);
+        ui.button(foot, Some(g::PLAY), "Launch HomeTheaterX", Kind::Primary, Act::HtxLaunch);
+        return;
+    }
+
+    // Interactive Speaker Deck Stage
+    let stage = a.cut_top(STAGE_H);
+    a.cut_top(12.0);
+    draw_stage(ui, stage, false);
+
+    // Master Volume Slider + Mute Toggle
+    let mut master = a.cut_top(38.0);
+    a.cut_top(10.0);
+    let mute_btn = master.cut_right(38.0);
+    master.cut_right(6.0);
+    let vol_val = if htx.muted { 0.0 } else { htx.master_volume };
+    let vol_glyph = if htx.muted || vol_val < 0.01 {
+        g::MUTE
+    } else if vol_val < 0.33 {
+        g::VOLUME[1]
+    } else if vol_val < 0.66 {
+        g::VOLUME[2]
+    } else {
+        g::VOLUME[3]
+    };
+    ui.slider(master, vol_val, Some(vol_glyph), "Master Volume", Slide::HtxMaster);
+    let m_spot = ui.icon_button(mute_btn, if htx.muted { g::MUTE } else { g::VOLUME[3] }, if htx.muted { tr("Unmute") } else { tr("Mute") }, Act::HtxMute);
+    m_spot.role = Role::Toggle(htx.muted);
+
+    // Sound Profiles (Segmented Bar)
+    ui.text("Sound Profile", a.cut_top(20.0).inset(2.0, 0.0), 12.0, 600, c.dim);
+    a.cut_top(4.0);
+    let profiles: Vec<(String, bool, Act)> = PROFILES.iter().map(|&p| (p.to_string(), htx.active_profile.eq_ignore_ascii_case(p), Act::HtxProfile(p.to_string()))).collect();
+    ui.segments(a.cut_top(34.0), &profiles);
+    a.cut_top(10.0);
+
+    // Per-Channel Faders (5.1 / 2.0)
+    if !htx.channel_volumes.is_empty() {
+        let mut ch_head = a.cut_top(20.0).inset(2.0, 0.0);
+        if htx.solo_channel.is_some() {
+            let clear_w = ui.p.measure("Clear Solo", 11.5, 600) + 16.0;
+            ui.button(ch_head.cut_right(clear_w), None, "Clear Solo", Kind::Quiet, Act::HtxSolo(None));
+        }
+        ui.text("Channel Levels", ch_head, 12.0, 600, c.dim);
+        a.cut_top(4.0);
+
+        for (idx, &vol) in htx.channel_volumes.iter().take(8).enumerate() {
+            let mut row = a.cut_top(34.0).inset(2.0, 1.0);
+            let label = htx.channel_label(idx);
+            let locked = htx.is_channel_locked(idx);
+            let is_solo = htx.solo_channel == Some(idx as u8);
+
+            let pill = row.cut_left(44.0).center(42.0, 22.0);
+            ui.p.fill(pill, 7.0, if is_solo { c.accent } else { c.card });
+            ui.center(label, pill, 11.0, 600, if is_solo { c.on_accent } else { c.text });
+            let solo_act = if is_solo { Act::HtxSolo(None) } else { Act::HtxSolo(Some(idx as u8)) };
+            let solo_spot = ui.spot(pill, &format!("Solo {label}"), 7.0, solo_act);
+            solo_spot.role = Role::Toggle(is_solo);
+
+            row.cut_left(8.0);
+            let readout = if locked { "LOCK".to_string() } else { percent(vol) };
+            ui.right(&readout, row.cut_right(42.0), 11.5, 600, if locked { c.faint } else { c.dim });
+            row.cut_right(8.0);
+
+            let v = vol.clamp(0.0, 1.0);
+            let bar = rect(row.x, row.cy() - 3.0, row.w, 6.0);
+            ui.p.fill(bar, 3.0, c.track);
+            let fill_col = if locked {
+                c.faint
+            } else if is_solo {
+                c.warn
+            } else {
+                c.accent
+            };
+            ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(6.0), 6.0), 3.0, fill_col);
+            if !locked {
+                ui.p.circle(bar.x + 6.0 + (bar.w - 12.0) * v, bar.cy(), 6.0, fill_col.mix(c.text, 0.35));
+                let sl = ui.spot(row, &format!("{label} Volume"), 0.0, Act::Slide(Slide::HtxChannel(idx as u8)));
+                sl.role = Role::Slider;
+                sl.glow = None;
+                sl.value = v;
+            }
+        }
+        a.cut_top(8.0);
+    }
+
+    // DSP / APO Quick Toggles (4-column tiles)
+    ui.text("DSP & Effects", a.cut_top(20.0).inset(2.0, 0.0), 12.0, 600, c.dim);
+    a.cut_top(4.0);
+    let dsp_tiles: [(char, &str, bool, Act); 4] = [
+        (g::BOLT, "Dolby DDL", htx.ddl_active, Act::HtxToggleDdl),
+        (g::SPEAKER, "Bass Mgmt", htx.bass_management, Act::HtxToggleBass),
+        (g::HEADPHONES, "8D Audio", htx.eightd_active, Act::HtxToggle8d),
+        (g::SPEED, "16D Audio", htx.sixteend_active, Act::HtxToggle16d),
+    ];
+    for (tile_r, (gl, name, on, act)) in a.cut_top(58.0).columns(4, 8.0).into_iter().zip(dsp_tiles) {
+        ui.p.fill(tile_r, 14.0, if on { c.accent } else { c.card });
+        ui.p.icon(gl, rect(tile_r.x, tile_r.y + 7.0, tile_r.w, 22.0), 16.0, if on { c.on_accent } else { c.text });
+        ui.center(name, rect(tile_r.x + 2.0, tile_r.bottom() - 22.0, tile_r.w - 4.0, 15.0), 10.5, 500, if on { c.on_accent } else { c.dim });
+        ui.spot(tile_r, name, 14.0, act).role = Role::Toggle(on);
+    }
+    a.cut_top(10.0);
+
+    // Footer: Reset Balance
+    ui.button(a.cut_top(34.0), Some(g::RESTART), "Reset Balance & Effects", Kind::Normal, Act::HtxResetBalance);
+}
+
+fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
+    let (st, c) = (ui.st, ui.c);
+    let htx = &st.htx;
+    ui.p.fill(stage, 16.0, c.well);
+
+    // Subtle HomeTheaterX dot-matrix acoustic grid inside the stage card
+    let dot_col = Color { r: 1.0, g: 1.0, b: 1.0, a: if c.dark { 0.055 } else { 0.10 } };
+    let mut gy = stage.y + 14.0;
+    while gy < stage.bottom() - 22.0 {
+        let mut gx = stage.x + 14.0;
+        while gx < stage.right() - 10.0 {
+            ui.p.circle(gx, gy, 0.9, dot_col);
+            gx += 18.0;
+        }
+        gy += 18.0;
+    }
+
+    // Subtle stage floor accent line
+    ui.p.fill(rect(stage.x + 14.0, stage.bottom() - 22.0, stage.w - 28.0, 1.0), 0.5, c.accent.alpha(if offline { 0.12 } else { 0.25 }));
+
+    // HomeTheaterX `BassEnvelope` physics (12ms attack / 130ms release + bass kick onset)
+    let (t_sec, bass_level, bass_kick, ch_peaks) = ENV.with(|env| env.borrow_mut().step(st.levels, offline || htx.muted, htx.bass_management));
+
+    with_assets(|assets| {
+        if !offline && htx.channel_count > 0 && htx.channel_count < 6 {
+            // Stereo / Boombox layout with live bass envelope + micro-rumble
+            let p = (bass_level * htx.master_volume).clamp(0.0, 1.0);
+            let grow = p * 3.0;
+            let rx_jit = (t_sec * 47.0).sin() * p * 1.1;
+            let ry_jit = (t_sec * 58.0).sin() * p * 0.5;
+            let img_r = rect(stage.x + 16.0 - grow + rx_jit, stage.y + 8.0 - grow + ry_jit, stage.w - 32.0 + grow * 2.0, stage.h - 32.0 + grow * 2.0);
+            if p > 0.03 {
+                ui.p.radial_glow(img_r.cx(), img_r.cy(), img_r.w * 0.42, img_r.h * 0.52, c.accent.alpha(0.18 + 0.36 * p));
+            }
+            if let Some(bmp) = &assets.boombox {
+                let op = if htx.muted { 0.35 } else { 0.96 };
+                ui.p.image_fit(bmp, img_r, op);
+            }
+            let l_vol = htx.channel_volumes.first().copied().unwrap_or(1.0);
+            let r_vol = htx.channel_volumes.get(1).copied().unwrap_or(1.0);
+            let foot = rect(stage.x + 14.0, stage.bottom() - 20.0, stage.w - 28.0, 18.0);
+            ui.text(&format!("L {}", percent(l_vol)), foot, 11.0, 600, c.dim);
+            ui.right(&format!("R {}", percent(r_vol)), foot, 11.0, 600, c.dim);
+            return;
+        }
+
+        // Exact HomeTheaterX 6-column 5.1 layout (no DVD receiver):
+        // [SL] [FL] [SUB] [C] [FR] [SR]
+        let inner = stage.inset(10.0, 8.0);
+        let gap = 6.0;
+        let col_w = (inner.w - gap * 5.0) / 6.0;
+        let amber = Color { r: 0.96, g: 0.62, b: 0.04, a: 1.0 }; // #f59e0b (HomeTheaterX neon amber)
+        let warm_hi = Color { r: 1.0, g: 0.92, b: 0.55, a: 1.0 };
+
+        let slots: [(u8, &str, Option<&Rc<Bitmap>>, f32); 6] = [
+            (4, "SL", assets.surround.as_ref(), 38.0),
+            (0, "FL", assets.tower.as_ref(), 0.0),
+            (3, "SUB", assets.subwoofer.as_ref(), 14.0),
+            (2, "C", assets.center.as_ref(), 42.0),
+            (1, "FR", assets.tower.as_ref(), 0.0),
+            (5, "SR", assets.surround.as_ref(), 38.0),
+        ];
+
+        for (col_idx, (ch, label, bmp, top_pad)) in slots.into_iter().enumerate() {
+            let r = rect(inner.x + col_idx as f32 * (col_w + gap), inner.y, col_w, inner.h);
+            let sleeping = !offline && htx.is_speaker_sleeping(ch as usize);
+            let is_solo = !offline && htx.solo_channel == Some(ch);
+            let vol = htx.channel_volumes.get(ch as usize).copied().unwrap_or(1.0);
+            let gain = if offline || sleeping || htx.master_volume <= 0.01 { 0.0 } else { htx.master_volume * vol };
+            let ch_peak = if gain <= 0.001 { 0.0 } else { ch_peaks[ch as usize] * gain };
+
+            if is_solo {
+                ui.p.fill(r.inset(1.0, 0.0), 10.0, c.accent.alpha(0.18));
+            }
+
+            let base_h = (r.h - 22.0 - top_pad).max(20.0);
+            let base_w = r.w - 4.0;
+            // HomeTheaterX cabinet dynamics tuned for crisp visibility at compact widget scale:
+            // - Subwoofer: punchy thump scale (up to +8.5%) + measured micro-rumble (dx, dy)
+            // - Towers / Center / Surrounds: lively scale pulse (up to +9.5%)
+            let (dx, dy, scale_mul) = if ch == 3 {
+                let s = if bass_level > 0.008 { bass_level * gain } else { 0.0 };
+                let jx = (t_sec * 47.0).sin() * s * 2.2;
+                let jy = (t_sec * 58.0).sin() * s * 1.1;
+                (jx, jy, 1.0 + s * 0.085)
+            } else {
+                let mult = if matches!(ch, 4 | 5) { 0.075 } else { 0.095 };
+                (0.0, 0.0, 1.0 + ch_peak * mult)
+            };
+            let sw = base_w * scale_mul;
+            let sh = base_h * scale_mul;
+            let img_r = rect(r.cx() - sw * 0.5 + dx, r.y + top_pad + (base_h - sh) * 0.5 + dy, sw, sh);
+
+            // 1. Soft Web-style ambient radial glow behind active speakers (no hard circle edge)
+            if !offline && !sleeping && (ch_peak > 0.008 || is_solo) {
+                let glow_col = if is_solo { c.accent } else { amber };
+                let glow_a = if is_solo { (0.34 + 0.45 * ch_peak).min(0.85) } else { (vol * 0.16 + ch_peak * 0.56).min(0.82) };
+                let glow_scale = 0.85 + vol * 0.25 + ch_peak * 0.28;
+                let rx = (img_r.w * 0.62 * glow_scale).max(16.0);
+                let ry = (img_r.h * 0.52 * glow_scale).max(18.0);
+                ui.p.radial_glow(img_r.cx(), img_r.cy(), rx, ry, glow_col.alpha(glow_a));
+            }
+
+            // 2. Speaker Cabinet Render
+            let opacity = if offline {
+                0.35
+            } else if sleeping {
+                0.26
+            } else if is_solo {
+                1.0
+            } else {
+                0.56 + 0.44 * vol
+            };
+            if let Some(b) = bmp {
+                ui.p.image_fit(b, img_r, opacity);
+            }
+
+            // 3. HomeTheaterX Signature Driver Cone Glow, Neon Subwoofer Ring & Air Ripples!
+            if !offline && !sleeping && gain > 0.01 {
+                match ch {
+                    // Subwoofer: Bass-reactive neon amber ring around upper woofer + dual air-pressure ripples at port
+                    3 => {
+                        let sub_e = (bass_level * gain).clamp(0.0, 1.0);
+                        let kick_e = (bass_kick * gain).clamp(0.0, 1.0);
+                        let cone_cx = img_r.cx();
+                        let cone_cy = img_r.y + img_r.h * 0.30;
+                        let cone_r = (img_r.w.min(img_r.h * 0.5) * 0.34) * (1.0 + sub_e * 0.10);
+
+                        if sub_e > 0.01 {
+                            // Soft neon halo + crisp pulsing `#f59e0b` ring (matches `subwoofer-neon-ring`)
+                            ui.p.radial_glow(cone_cx, cone_cy, cone_r * 1.45, cone_r * 1.45, amber.alpha(sub_e * 0.36));
+                            let stroke_w = 0.9 + sub_e * 2.4;
+                            ui.p.arc(cone_cx, cone_cy, cone_r, stroke_w, 0.0, 1.0, amber.alpha((0.25 + sub_e * 0.73).min(0.98)));
+                        }
+
+                        // Dual air-pressure ripples emanating from the lower bass-reflex port (`air-ripple-1` & `2`)
+                        if kick_e > 0.02 {
+                            let port_y = img_r.y + img_r.h * 0.72;
+                            let r1_w = img_r.w * 0.24;
+                            let r2_w = img_r.w * 0.34;
+                            ui.p.radial_glow(cone_cx, port_y + kick_e * 6.0, r1_w, 3.0 + kick_e * 2.5, warm_hi.alpha((kick_e * 0.65).min(0.8)));
+                            ui.p.radial_glow(cone_cx, port_y + kick_e * 12.0, r2_w, 3.5 + kick_e * 3.0, amber.alpha((kick_e * 0.45).min(0.65)));
+                        }
+                    }
+                    // Tower L / R: Dual pulsing amber driver cones in upper grille
+                    0 | 1 => {
+                        if ch_peak > 0.01 {
+                            let cone_r = (img_r.w * 0.16) * (1.0 + ch_peak * 0.16);
+                            for frac_y in [0.16, 0.32] {
+                                let cy = img_r.y + img_r.h * frac_y;
+                                ui.p.radial_glow(img_r.cx(), cy, cone_r * 2.0, cone_r * 2.0, amber.alpha((ch_peak * 0.52).min(0.75)));
+                            }
+                        }
+                    }
+                    // Center: Central pulsing amber orb
+                    2 => {
+                        if ch_peak > 0.01 {
+                            let cone_r = (img_r.h * 0.28) * (1.0 + ch_peak * 0.16);
+                            ui.p.radial_glow(img_r.cx(), img_r.cy(), cone_r * 2.1, cone_r * 2.1, amber.alpha((ch_peak * 0.58).min(0.8)));
+                        }
+                    }
+                    // Surrounds L / R: Single pulsing amber cone
+                    _ => {
+                        if ch_peak > 0.01 {
+                            let cone_r = (img_r.w * 0.22) * (1.0 + ch_peak * 0.16);
+                            ui.p.radial_glow(img_r.cx(), img_r.y + img_r.h * 0.46, cone_r * 2.0, cone_r * 2.0, amber.alpha((ch_peak * 0.50).min(0.75)));
+                        }
+                    }
+                }
+            }
+
+            // 4. Signature HomeTheaterX floating `z z` sleep animation when a speaker is idle/muted
+            if sleeping {
+                let drift = (t_sec * 1.6 + col_idx as f32 * 0.8).sin() * 2.5;
+                ui.center("z", rect(img_r.right() - 10.0, img_r.y - 4.0 + drift, 12.0, 12.0), 9.0, 600, c.faint);
+                ui.center("z", rect(img_r.right() - 4.0, img_r.y - 12.0 - drift * 0.7, 12.0, 12.0), 10.5, 600, c.faint.alpha(0.55));
+            }
+
+            let lbl_r = rect(r.x, r.bottom() - 18.0, r.w, 16.0);
+            ui.center(
+                label,
+                lbl_r,
+                10.5,
+                600,
+                if is_solo {
+                    c.accent
+                } else if sleeping {
+                    c.faint
+                } else {
+                    c.dim
+                },
+            );
+
+            if !offline {
+                let act = if is_solo { Act::HtxSolo(None) } else { Act::HtxSolo(Some(ch)) };
+                let s = ui.spot(r, &format!("Solo {label}"), 10.0, act);
+                s.role = Role::Toggle(is_solo);
+                s.tip = Some(format!("{label}: {} (click to solo)", percent(vol)));
+            }
+        }
+    });
+}

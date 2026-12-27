@@ -22,7 +22,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
+use smooth_platform::{audio, htx, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -124,6 +124,7 @@ struct Passing {
 
 pub struct Services {
     pub audio: Sender<audio::Cmd>,
+    pub htx: Sender<htx::Cmd>,
     pub media: Sender<media::Cmd>,
     pub net: Sender<net::Cmd>,
     /// While something needs them.
@@ -265,8 +266,11 @@ impl App {
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
+        let htx_active = st.cfg.bar.order.contains(&Island::HomeTheater);
+        let htx_url = st.cfg.htx.url.clone();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
+            htx: htx::start(htx_url, htx_active, link.post(Msg::Htx)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
@@ -528,8 +532,9 @@ impl App {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
         }
-        let dance = self.visible && !self.game && playing && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave());
-        let player = self.st.track.as_ref().filter(|_| dance).map(|t| t.app.clone());
+        let htx_live = matches!(self.panel(), Some(What::Widget(Island::HomeTheater))) && self.st.htx.online && !self.st.htx.muted;
+        let dance = self.visible && !self.game && !self.motion.reduced && (htx_live || (playing && self.screens.iter().any(|s| s.has_wave())));
+        let player = if dance { Some(self.st.track.as_ref().map(|t| t.app.clone()).unwrap_or_default()) } else { None };
         if player != self.listening {
             self.listening = player.clone();
             if let Some(app) = player {
@@ -962,12 +967,23 @@ impl App {
                 self.dirty |= topic::MEDIA;
             }
             Msg::Levels(v) => {
-                let playing = st.track.as_ref().is_some_and(|t| t.playing);
+                let htx_live = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Widget(Island::HomeTheater)) && st.htx.online && !st.htx.muted;
+                let playing = st.track.as_ref().is_some_and(|t| t.playing) || htx_live;
                 let Some(v) = active_levels(self.listening.is_some(), playing, v) else { return };
                 st.levels = v;
                 let flat = v == [0.0; os::audio::BANDS];
                 for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
                     s.levels(&v, Duration::from_millis(60));
+                }
+                if htx_live {
+                    self.dirty |= topic::HTX;
+                }
+            }
+            Msg::Htx(h) => {
+                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::HtxMaster | Slide::HtxChannel(_), ..));
+                if !mine && st.htx != h {
+                    st.htx = h;
+                    self.dirty |= topic::HTX;
                 }
             }
             Msg::Sound(s) => {
@@ -1754,6 +1770,9 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
+            What::Widget(Island::HomeTheater) => {
+                let _ = self.to.htx.send(htx::Cmd::Watch(true));
+            }
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
@@ -1790,6 +1809,7 @@ impl App {
             self.set(|c| c.general.welcomed = true);
         }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
+        let _ = self.to.htx.send(htx::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;
         self.switch_cursor = None;
@@ -2221,6 +2241,14 @@ impl App {
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
+        if was.htx.url != now.htx.url {
+            let _ = self.to.htx.send(htx::Cmd::SetUrl(now.htx.url.clone()));
+        }
+        let was_htx = was.bar.order.contains(&Island::HomeTheater);
+        let now_htx = now.bar.order.contains(&Island::HomeTheater);
+        if was_htx != now_htx {
+            let _ = self.to.htx.send(htx::Cmd::Active(now_htx));
+        }
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);

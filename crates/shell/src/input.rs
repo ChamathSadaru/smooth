@@ -555,6 +555,24 @@ impl App {
                 c.look.shadow_strength = (raw * 100.0).round() / 100.0;
             }),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            Slide::HtxMaster => {
+                self.st.htx.master_volume = v;
+                if self.st.htx.muted && v > 0.0 {
+                    self.st.htx.muted = false;
+                }
+                let _ = self.to.htx.send(smooth_platform::htx::Cmd::MasterVolume(v));
+                self.dirty |= topic::HTX;
+            }
+            Slide::HtxChannel(ch) => {
+                let idx = *ch as usize;
+                if !self.st.htx.is_channel_locked(idx) {
+                    if let Some(slot) = self.st.htx.channel_volumes.get_mut(idx) {
+                        *slot = v;
+                    }
+                    let _ = self.to.htx.send(smooth_platform::htx::Cmd::ChannelVolume(*ch, v));
+                    self.dirty |= topic::HTX;
+                }
+            }
         }
     }
     fn slide_end(&mut self, s: &Slide) {

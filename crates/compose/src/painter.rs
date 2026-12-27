@@ -268,6 +268,26 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }
         }
     }
+    /// Soft Gaussian-like radial glow with zero hard edge (used for HomeTheaterX speaker backlighting).
+    pub fn radial_glow(&self, x: f32, y: f32, rx: f32, ry: f32, col: Color) {
+        if col.a <= 0.001 || rx <= 0.5 || ry <= 0.5 {
+            return;
+        }
+        unsafe {
+            let stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: c(col) },
+                D2D1_GRADIENT_STOP { position: 0.35, color: c(col.alpha(col.a * 0.52)) },
+                D2D1_GRADIENT_STOP { position: 0.72, color: c(col.alpha(col.a * 0.14)) },
+                D2D1_GRADIENT_STOP { position: 1.0, color: c(col.alpha(0.0)) },
+            ];
+            let Ok(rt) = self.dc.cast::<ID2D1RenderTarget>() else { return };
+            let Ok(collection) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: v2(x, y), gradientOriginOffset: v2(0.0, 0.0), radiusX: rx, radiusY: ry };
+            if let Ok(b) = self.dc.CreateRadialGradientBrush(&props, None, &collection) {
+                self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: rx, radiusY: ry }, &b);
+            }
+        }
+    }
     fn path(&self, build: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry1> {
         unsafe {
             let g = self.gfx.factory.CreatePathGeometry().ok()?;

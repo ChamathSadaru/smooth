@@ -130,6 +130,8 @@ pub enum Slide {
     Tint,
     Shadow,
     IconSize,
+    HtxMaster,
+    HtxChannel(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,6 +240,15 @@ pub enum Act {
     ColorPicker,
     Quit,
     RestartExplorer,
+    HtxMute,
+    HtxResetBalance,
+    HtxSolo(Option<u8>),
+    HtxProfile(String),
+    HtxToggleDdl,
+    HtxToggleBass,
+    HtxToggle8d,
+    HtxToggle16d,
+    HtxLaunch,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -398,6 +409,7 @@ pub struct State {
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
+    pub htx: smooth_core::htx::HtxStatus,
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
@@ -491,6 +503,7 @@ impl State {
             cover: None,
             levels: Default::default(),
             sound: Default::default(),
+            htx: Default::default(),
             mixer: false,
             net: Default::default(),
             battery: None,

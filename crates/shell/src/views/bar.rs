@@ -102,6 +102,13 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::HomeTheater => {
+            if st.htx.online {
+                format!("HomeTheaterX {} · {}", st.htx.layout_badge(), if st.htx.muted { tr("Muted").to_string() } else { percent(st.htx.master_volume) })
+            } else {
+                "HomeTheaterX (Offline)".into()
+            }
+        }
         _ => String::new(),
     }
 }
@@ -139,6 +146,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::HomeTheater => Some(("HomeTheaterX".into(), Act::Toggle(What::Widget(Island::HomeTheater)))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
@@ -439,6 +447,29 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             });
             f.gap(5.0);
             return;
+        }
+        Island::HomeTheater => {
+            let htx = &st.htx;
+            let icon_col = if !htx.online {
+                c.faint
+            } else if htx.muted {
+                c.warn
+            } else if htx.any_dsp_active() {
+                c.accent
+            } else {
+                c.text
+            };
+            f.icon(if htx.online && htx.muted { g::MUTE } else { g::SPEAKER }, 15.0, icon_col);
+            f.gap(6.0);
+            if htx.online {
+                f.sized(&if htx.muted { tr("Muted").to_string() } else { percent(htx.master_volume) }, "100%", 12.5, 600, c.text);
+                if htx.any_dsp_active() {
+                    f.gap(6.0);
+                    f.add(6.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0, c.accent));
+                }
+            } else {
+                f.text("HTX", 12.0, 600, c.dim);
+            }
         }
         _ => {}
     }

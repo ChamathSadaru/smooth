@@ -1,0 +1,200 @@
+//! HomeTheaterX state models, JSON parsing, and channel layout helpers.
+//! Pure logic with no Windows dependencies; fully unit-tested.
+use serde::{Deserialize, Deserializer};
+
+pub const PROFILES: &[&str] = &["User", "Movie", "Music", "Game", "Night"];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HtxStatus {
+    pub online: bool,
+    pub active_device: String,
+    pub channel_count: u8,
+    /// Normalized 0.0..=1.0 for Smooth sliders.
+    pub master_volume: f32,
+    pub muted: bool,
+    /// Normalized 0.0..=1.0 per channel.
+    pub channel_volumes: Vec<f32>,
+    pub solo_channel: Option<u8>,
+    pub bass_management: bool,
+    pub eightd_active: bool,
+    pub sixteend_active: bool,
+    pub ddl_active: bool,
+    pub active_profile: String,
+    pub sub_cut_hz: u32,
+}
+
+impl HtxStatus {
+    pub fn offline() -> Self {
+        Self::default()
+    }
+
+    pub fn any_dsp_active(&self) -> bool {
+        self.ddl_active || self.bass_management || self.eightd_active || self.sixteend_active
+    }
+
+    pub fn layout_badge(&self) -> &'static str {
+        match self.channel_count {
+            6 => "5.1",
+            8 => "7.1",
+            2 => "2.0",
+            1 => "1.0",
+            _ => "Audio",
+        }
+    }
+
+    /// Subwoofer channel is now unlocked via Equalizer APO in HomeTheaterX.
+    pub fn is_channel_locked(&self, _index: usize) -> bool {
+        false
+    }
+
+    /// Whether a speaker is sleeping (dimmed with Zzz) when muted, zeroed, non-soloed, or inactive surround.
+    pub fn is_speaker_sleeping(&self, ch: usize) -> bool {
+        let vol = self.channel_volumes.get(ch).copied().unwrap_or(1.0);
+        if self.muted || vol <= 0.01 {
+            return true;
+        }
+        if let Some(s) = self.solo_channel {
+            return s as usize != ch;
+        }
+        !self.ddl_active && !self.eightd_active && !self.sixteend_active && matches!(ch, 2 | 4 | 5)
+    }
+
+    /// Short display label for a channel index.
+    pub fn channel_label(&self, index: usize) -> &'static str {
+        match (self.channel_count, index) {
+            (6, 0) => "FL",
+            (6, 1) => "FR",
+            (6, 2) => "C",
+            (6, 3) => "SUB",
+            (6, 4) => "SL",
+            (6, 5) => "SR",
+            (8, 0) => "FL",
+            (8, 1) => "FR",
+            (8, 2) => "C",
+            (8, 3) => "SUB",
+            (8, 4) => "RL",
+            (8, 5) => "RR",
+            (8, 6) => "SL",
+            (8, 7) => "SR",
+            (2, 0) => "L",
+            (2, 1) => "R",
+            _ => "CH",
+        }
+    }
+}
+
+fn de_boolish<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Boolish {
+        Bool(bool),
+        Int(i64),
+    }
+    match Boolish::deserialize(d)? {
+        Boolish::Bool(b) => Ok(b),
+        Boolish::Int(n) => Ok(n != 0),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawSolo {
+    #[serde(deserialize_with = "de_boolish")]
+    active: bool,
+    channel: Option<u8>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawStatus {
+    active_device: Option<String>,
+    channel_count: u8,
+    master_volume: f32,
+    #[serde(deserialize_with = "de_boolish")]
+    muted: bool,
+    channel_volumes: Vec<f32>,
+    solo: RawSolo,
+    #[serde(deserialize_with = "de_boolish")]
+    bass_management: bool,
+    #[serde(deserialize_with = "de_boolish")]
+    eightd_apo_active: bool,
+    #[serde(deserialize_with = "de_boolish")]
+    sixteend_apo_active: bool,
+    #[serde(deserialize_with = "de_boolish")]
+    ddl_active: bool,
+    active_profile: Option<String>,
+    sub_cut_hz: u32,
+}
+
+/// Parses HomeTheaterX `GET /api/status` JSON into normalized `HtxStatus`.
+pub fn parse_status(json: &str) -> Option<HtxStatus> {
+    let raw: RawStatus = serde_json::from_str(json).ok()?;
+    Some(HtxStatus {
+        online: true,
+        active_device: raw.active_device.unwrap_or_default(),
+        channel_count: raw.channel_count,
+        master_volume: (raw.master_volume / 100.0).clamp(0.0, 1.0),
+        muted: raw.muted,
+        channel_volumes: raw.channel_volumes.into_iter().map(|v| (v / 100.0).clamp(0.0, 1.0)).collect(),
+        solo_channel: if raw.solo.active { raw.solo.channel } else { None },
+        bass_management: raw.bass_management,
+        eightd_active: raw.eightd_apo_active,
+        sixteend_active: raw.sixteend_apo_active,
+        ddl_active: raw.ddl_active,
+        active_profile: raw.active_profile.unwrap_or_else(|| "User".to_string()),
+        sub_cut_hz: if raw.sub_cut_hz == 0 { 80 } else { raw.sub_cut_hz },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_51_status_payload() {
+        let json = r#"{
+            "status": "success",
+            "active_device": "Samsung Home Theater 5.1",
+            "channel_count": 6,
+            "master_volume": 85,
+            "muted": 0,
+            "channel_volumes": [90, 90, 100, 100, 80, 80],
+            "solo": {"active": true, "channel": 2},
+            "bass_management": true,
+            "eightd_apo_active": false,
+            "sixteend_apo_active": false,
+            "ddl_active": true,
+            "active_profile": "Movie",
+            "sub_cut_hz": 80
+        }"#;
+        let st = parse_status(json).expect("valid status json");
+        assert!(st.online);
+        assert_eq!(st.active_device, "Samsung Home Theater 5.1");
+        assert_eq!(st.channel_count, 6);
+        assert_eq!(st.layout_badge(), "5.1");
+        assert!((st.master_volume - 0.85).abs() < 0.001);
+        assert!(!st.muted);
+        assert_eq!(st.channel_volumes.len(), 6);
+        assert_eq!(st.solo_channel, Some(2));
+        assert!(st.ddl_active);
+        assert!(st.bass_management);
+        assert!(st.any_dsp_active());
+        assert!(!st.is_channel_locked(3));
+        assert!(!st.is_channel_locked(0));
+        assert_eq!(st.channel_label(3), "SUB");
+        assert_eq!(st.active_profile, "Movie");
+    }
+
+    #[test]
+    fn handles_partial_and_invalid_json() {
+        assert!(parse_status("not json").is_none());
+        let st = parse_status(r#"{"channel_count": 2, "master_volume": 50, "muted": true}"#).unwrap();
+        assert!(st.online);
+        assert_eq!(st.layout_badge(), "2.0");
+        assert!(st.muted);
+        assert_eq!(st.active_profile, "User");
+        assert_eq!(st.sub_cut_hz, 80);
+        assert_eq!(st.channel_label(0), "L");
+        assert_eq!(st.channel_label(1), "R");
+    }
+}
