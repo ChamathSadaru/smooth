@@ -113,6 +113,25 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend(smooth_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
             v
         }
+        Menu::IslandScreen(island) => {
+            use smooth_core::config::OnScreen;
+            let island = *island;
+            let now = st.cfg.bar.screen_of(island);
+            let line = |target: OnScreen, label: String| {
+                let active = *now == target;
+                let act = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| c.bar.set_island_screen(island, target.clone())));
+                i(if active { g::CHECK } else { NONE }, &label, act)
+            };
+            let mut v = vec![line(OnScreen::All, tr("Every screen").into()), line(OnScreen::Main, tr("Main screen").into())];
+            if !st.monitors.is_empty() {
+                v.push(None);
+                for (idx, m) in st.monitors.iter().enumerate() {
+                    let label = format!("{} · {}×{}", State::monitor_label(m, idx), m.w, m.h);
+                    v.push(line(OnScreen::Display(m.name.clone()), label));
+                }
+            }
+            v
+        }
         Menu::Power => vec![
             i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
             i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),

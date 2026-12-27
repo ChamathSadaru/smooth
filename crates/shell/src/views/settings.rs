@@ -269,6 +269,15 @@ fn rows(l: &mut List, p: Page) {
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
+            if cfg.bar.all_screens {
+                l.section(tr("Per screen"));
+                l.note(tr("Choose which screen each island appears on."));
+                let labels: Vec<(Island, String)> = cfg.bar.order.iter().copied().map(|i| (i, st.island_screen_label(i))).collect();
+                let widest = labels.iter().map(|(_, s)| s.as_str()).chain([tr("Every screen"), tr("Main screen")]).map(|n| l.ui.p.measure(n, 13.0, 600)).fold(0.0, f32::max);
+                for (island, label) in labels {
+                    l.select(island_name(island), "", &label, widest, Menu::IslandScreen(island));
+                }
+            }
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
             if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
