@@ -489,17 +489,17 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
             let sh = base_h * scale_mul;
             let img_r = rect(r.cx() - sw * 0.5 + dx, r.y + top_pad + (base_h - sh) * 0.5 + dy, sw, sh);
 
-            // 1. Soft Web-style ambient radial glow behind active speakers (no hard circle edge)
-            if !offline && !sleeping && (ch_peak > 0.008 || is_solo) {
+            // 1. Subtle ambient radial backlight strictly BEHIND active speakers
+            if !offline && !sleeping && (ch_peak > 0.01 || is_solo) {
                 let glow_col = if is_solo { c.accent } else { amber };
-                let glow_a = if is_solo { (0.34 + 0.45 * ch_peak).min(0.85) } else { (vol * 0.16 + ch_peak * 0.56).min(0.82) };
-                let glow_scale = 0.85 + vol * 0.25 + ch_peak * 0.28;
-                let rx = (img_r.w * 0.62 * glow_scale).max(16.0);
-                let ry = (img_r.h * 0.52 * glow_scale).max(18.0);
+                let glow_a = if is_solo { (0.20 + 0.24 * ch_peak).min(0.46) } else { (vol * 0.07 + ch_peak * 0.24).min(0.32) };
+                let glow_scale = 0.80 + vol * 0.14 + ch_peak * 0.16;
+                let rx = (img_r.w * 0.56 * glow_scale).max(14.0);
+                let ry = (img_r.h * 0.46 * glow_scale).max(16.0);
                 ui.p.radial_glow(img_r.cx(), img_r.cy(), rx, ry, glow_col.alpha(glow_a));
             }
 
-            // 2. Speaker Cabinet Render
+            // 2. Speaker Cabinet Render (drawn ON TOP of the ambient backlight so details stay crisp)
             let opacity = if offline {
                 0.35
             } else if sleeping {
@@ -513,57 +513,25 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
                 ui.p.image_fit(b, img_r, opacity);
             }
 
-            // 3. HomeTheaterX Signature Driver Cone Glow, Neon Subwoofer Ring & Air Ripples!
-            if !offline && !sleeping && gain > 0.01 {
-                match ch {
-                    // Subwoofer: Bass-reactive neon amber ring around upper woofer + dual air-pressure ripples at port
-                    3 => {
-                        let sub_e = (bass_level * gain).clamp(0.0, 1.0);
-                        let kick_e = (bass_kick * gain).clamp(0.0, 1.0);
-                        let cone_cx = img_r.cx();
-                        let cone_cy = img_r.y + img_r.h * 0.30;
-                        let cone_r = (img_r.w.min(img_r.h * 0.5) * 0.34) * (1.0 + sub_e * 0.10);
+            // 3. Delicate subwoofer neon ring & subtle bass-port air ripples
+            if !offline && !sleeping && gain > 0.01 && ch == 3 {
+                let sub_e = (bass_level * gain).clamp(0.0, 1.0);
+                let kick_e = (bass_kick * gain).clamp(0.0, 1.0);
+                let cone_cx = img_r.cx();
+                let cone_cy = img_r.y + img_r.h * 0.30;
+                let cone_r = (img_r.w.min(img_r.h * 0.5) * 0.34) * (1.0 + sub_e * 0.04);
 
-                        if sub_e > 0.01 {
-                            // Soft neon halo + crisp pulsing `#f59e0b` ring (matches `subwoofer-neon-ring`)
-                            ui.p.radial_glow(cone_cx, cone_cy, cone_r * 1.45, cone_r * 1.45, amber.alpha(sub_e * 0.36));
-                            let stroke_w = 0.9 + sub_e * 2.4;
-                            ui.p.arc(cone_cx, cone_cy, cone_r, stroke_w, 0.0, 1.0, amber.alpha((0.25 + sub_e * 0.73).min(0.98)));
-                        }
+                if sub_e > 0.015 {
+                    let stroke_w = 0.55 + sub_e * 0.85;
+                    ui.p.arc(cone_cx, cone_cy, cone_r, stroke_w, 0.0, 1.0, amber.alpha((0.18 + sub_e * 0.52).min(0.72)));
+                }
 
-                        // Dual air-pressure ripples emanating from the lower bass-reflex port (`air-ripple-1` & `2`)
-                        if kick_e > 0.02 {
-                            let port_y = img_r.y + img_r.h * 0.72;
-                            let r1_w = img_r.w * 0.24;
-                            let r2_w = img_r.w * 0.34;
-                            ui.p.radial_glow(cone_cx, port_y + kick_e * 6.0, r1_w, 3.0 + kick_e * 2.5, warm_hi.alpha((kick_e * 0.65).min(0.8)));
-                            ui.p.radial_glow(cone_cx, port_y + kick_e * 12.0, r2_w, 3.5 + kick_e * 3.0, amber.alpha((kick_e * 0.45).min(0.65)));
-                        }
-                    }
-                    // Tower L / R: Dual pulsing amber driver cones in upper grille
-                    0 | 1 => {
-                        if ch_peak > 0.01 {
-                            let cone_r = (img_r.w * 0.16) * (1.0 + ch_peak * 0.16);
-                            for frac_y in [0.16, 0.32] {
-                                let cy = img_r.y + img_r.h * frac_y;
-                                ui.p.radial_glow(img_r.cx(), cy, cone_r * 2.0, cone_r * 2.0, amber.alpha((ch_peak * 0.52).min(0.75)));
-                            }
-                        }
-                    }
-                    // Center: Central pulsing amber orb
-                    2 => {
-                        if ch_peak > 0.01 {
-                            let cone_r = (img_r.h * 0.28) * (1.0 + ch_peak * 0.16);
-                            ui.p.radial_glow(img_r.cx(), img_r.cy(), cone_r * 2.1, cone_r * 2.1, amber.alpha((ch_peak * 0.58).min(0.8)));
-                        }
-                    }
-                    // Surrounds L / R: Single pulsing amber cone
-                    _ => {
-                        if ch_peak > 0.01 {
-                            let cone_r = (img_r.w * 0.22) * (1.0 + ch_peak * 0.16);
-                            ui.p.radial_glow(img_r.cx(), img_r.y + img_r.h * 0.46, cone_r * 2.0, cone_r * 2.0, amber.alpha((ch_peak * 0.50).min(0.75)));
-                        }
-                    }
+                if kick_e > 0.03 {
+                    let port_y = img_r.y + img_r.h * 0.72;
+                    let r1_w = img_r.w * 0.22;
+                    let r2_w = img_r.w * 0.30;
+                    ui.p.radial_glow(cone_cx, port_y + kick_e * 4.5, r1_w, 2.2 + kick_e * 1.4, warm_hi.alpha((kick_e * 0.38).min(0.48)));
+                    ui.p.radial_glow(cone_cx, port_y + kick_e * 9.0, r2_w, 2.6 + kick_e * 1.8, amber.alpha((kick_e * 0.24).min(0.35)));
                 }
             }
 
