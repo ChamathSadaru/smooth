@@ -470,6 +470,12 @@ impl App {
                 let _ = self.to.htx.send(htx::Cmd::ToggleUpmix(next));
                 self.dirty |= topic::HTX;
             }
+            Act::HtxStereoPreset(preset) => {
+                let next = !self.st.htx.stereo_preset_active(&preset);
+                self.st.htx.stereo_presets = if next { vec![preset.clone()] } else { vec![] };
+                let _ = self.to.htx.send(htx::Cmd::ToggleStereoPreset(preset, next));
+                self.dirty |= topic::HTX;
+            }
             Act::HtxToggle8d => {
                 let next = !self.st.htx.eightd_active;
                 self.st.htx.eightd_active = next;
@@ -490,19 +496,23 @@ impl App {
                     self.stop_htx_sweep();
                 } else {
                     self.st.htx_sweep = Some(0);
-                    let ch = smooth_core::htx::SWEEP_ORDER[0];
+                    let ch = if self.st.htx.channel_count > 0 && self.st.htx.channel_count < 6 { smooth_core::htx::STEREO_SWEEP_ORDER[0] } else { smooth_core::htx::SWEEP_ORDER[0] };
                     let _ = self.to.htx.send(htx::Cmd::PlayVoice(ch));
                     self.dirty |= topic::HTX;
                     self.after(Tick::HtxSweep, 1750);
                 }
             }
             Act::HtxLaunch => {
-                let target = if !self.st.cfg.htx.app_path.is_empty() { self.st.cfg.htx.app_path.clone() } else { self.st.cfg.htx.url.clone() };
-                self.expect();
                 self.close(false);
-                util::thread("htx-open", move || {
-                    util::open(&target);
-                });
+                if self.st.htx.online {
+                    let _ = self.to.htx.send(htx::Cmd::ShowWindow);
+                } else {
+                    let target = if !self.st.cfg.htx.app_path.is_empty() { self.st.cfg.htx.app_path.clone() } else { self.st.cfg.htx.url.clone() };
+                    self.expect();
+                    util::thread("htx-open", move || {
+                        util::open(&target);
+                    });
+                }
             }
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();

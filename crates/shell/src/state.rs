@@ -248,6 +248,7 @@ pub enum Act {
     HtxProfile(String),
     HtxToggleDdl,
     HtxToggleUpmix,
+    HtxStereoPreset(String),
     HtxToggle8d,
     HtxSubCut(u32),
     HtxSpeakerTest,

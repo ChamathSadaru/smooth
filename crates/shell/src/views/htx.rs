@@ -345,17 +345,41 @@ pub fn draw_embedded(ui: &mut Ui, mut a: Rect) {
     a.cut_top(10.0);
 
     // DSP / APO Quick Toggles
-    let dsp_tiles: [(char, &str, bool, Act); 4] = [
-        (g::BOLT, "Dolby DDL", htx.ddl_active, Act::HtxToggleDdl),
-        (g::APPS, "Upmixing", htx.upmixing_active(), Act::HtxToggleUpmix),
-        (g::HEADPHONES, "8D Audio", htx.eightd_active, Act::HtxToggle8d),
-        (g::VOLUME[3], "Speaker Test", st.htx_sweep.is_some(), Act::HtxSpeakerTest),
+    let stereo = htx.channel_count > 0 && htx.channel_count < 6;
+    let dsp_tiles: [(char, &str, bool, bool, Act); 4] = [
+        (g::BOLT, "Dolby DDL", !stereo && htx.ddl_active, !stereo, Act::HtxToggleDdl),
+        (g::APPS, "Upmixing", !stereo && htx.upmixing_active(), !stereo, Act::HtxToggleUpmix),
+        (g::HEADPHONES, "8D Audio", !stereo && htx.eightd_active, !stereo, Act::HtxToggle8d),
+        (g::VOLUME[3], "Speaker Test", st.htx_sweep.is_some(), true, Act::HtxSpeakerTest),
     ];
-    for (tile_r, (gl, name, on, act)) in a.cut_top(54.0).columns(4, 8.0).into_iter().zip(dsp_tiles) {
-        ui.p.fill(tile_r, 13.0, if on { c.accent } else { c.card });
-        ui.p.icon(gl, rect(tile_r.x, tile_r.y + 6.0, tile_r.w, 20.0), 15.0, if on { c.on_accent } else { c.text });
-        ui.center(name, rect(tile_r.x + 2.0, tile_r.bottom() - 20.0, tile_r.w - 4.0, 14.0), 10.5, 500, if on { c.on_accent } else { c.dim });
-        ui.spot(tile_r, name, 13.0, act).role = Role::Toggle(on);
+    for (tile_r, (gl, name, on, enabled, act)) in a.cut_top(54.0).columns(4, 8.0).into_iter().zip(dsp_tiles) {
+        let bg = if !enabled {
+            c.well
+        } else if on {
+            c.accent
+        } else {
+            c.card
+        };
+        let fg_icon = if !enabled {
+            c.faint.alpha(0.55)
+        } else if on {
+            c.on_accent
+        } else {
+            c.text
+        };
+        let fg_lbl = if !enabled {
+            c.faint.alpha(0.55)
+        } else if on {
+            c.on_accent
+        } else {
+            c.dim
+        };
+        ui.p.fill(tile_r, 13.0, bg);
+        ui.p.icon(gl, rect(tile_r.x, tile_r.y + 6.0, tile_r.w, 20.0), 15.0, fg_icon);
+        ui.center(name, rect(tile_r.x + 2.0, tile_r.bottom() - 20.0, tile_r.w - 4.0, 14.0), 10.5, 500, fg_lbl);
+        if enabled {
+            ui.spot(tile_r, name, 13.0, act).role = Role::Toggle(on);
+        }
     }
 }
 
@@ -365,9 +389,15 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     } else {
         let ch_count = st.htx.channel_volumes.len().min(8) as f32;
         let channels_h = if ch_count > 0.0 { 30.0 + ch_count * 30.0 + 8.0 } else { 0.0 };
-        let sub_cut_h = if st.htx.channel_count >= 6 { 64.0 } else { 0.0 };
-        // Header + Stage + Master + Profiles + Channels + Sub Cut + DSP grid + Footer
-        PAD * 2.0 + 44.0 + STAGE_H + 12.0 + 48.0 + 66.0 + channels_h + sub_cut_h + 92.0 + 38.0
+        let extra_h = if st.htx.channel_count >= 6 {
+            64.0
+        } else if st.htx.channel_count > 0 {
+            68.0
+        } else {
+            0.0
+        };
+        // Header + Stage + Master + Profiles + Channels + (Sub Cut | Stereo Modes) + DSP grid + Footer
+        PAD * 2.0 + 44.0 + STAGE_H + 12.0 + 48.0 + 66.0 + channels_h + extra_h + 92.0 + 38.0
     };
     (W, h.min(ctx.h - 48.0))
 }
@@ -508,20 +538,78 @@ pub fn draw(ui: &mut Ui) {
         a.cut_top(8.0);
     }
 
-    // DSP / APO Quick Toggles (4-column tiles)
+    // Stereo Modes (full round circular buttons above DSP & Effects when in 2.0 stereo mode)
+    let stereo = htx.channel_count > 0 && htx.channel_count < 6;
+    if stereo {
+        ui.text("Stereo Modes", a.cut_top(20.0).inset(2.0, 0.0), 12.0, 600, c.dim);
+        a.cut_top(4.0);
+        let modes: [(&str, Option<char>, &str, &str); 8] = [
+            ("stereo_wide", Some(g::GLOBE), "", "Stereo Wide"),
+            ("stereo_bass", Some(g::SPEAKER), "", "Bass Boost"),
+            ("stereo_vocal", Some(g::MIC), "", "Vocal Boost"),
+            ("stereo_crossfeed", Some(g::HEADPHONES), "", "Headphone Crossfeed"),
+            ("stereo_hall", Some(g::HOME), "", "Hall Reverb"),
+            ("stereo_night", Some(g::MOON), "", "Night Mode"),
+            ("stereo_bass_only_120", None, "120", "Sub Bass Only (120 Hz)"),
+            ("stereo_bass_only_80", None, "80", "Sub Bass Only (80 Hz)"),
+        ];
+        let row_r = a.cut_top(38.0);
+        for (cell, (key, glyph, short, tip)) in row_r.columns(modes.len(), 6.0).into_iter().zip(modes) {
+            let d = cell.w.min(cell.h).min(36.0);
+            let btn = cell.center(d, d);
+            let rad = d * 0.5;
+            let on = htx.stereo_preset_active(key);
+            ui.p.fill(btn, rad, if on { c.accent } else { c.card });
+            let fg = if on { c.on_accent } else { c.text };
+            if let Some(gl) = glyph {
+                ui.p.icon(gl, btn, 15.0, fg);
+            } else {
+                ui.center(short, btn, 10.5, 700, fg);
+            }
+            let s = ui.spot(btn, tip, rad, Act::HtxStereoPreset(key.to_string()));
+            s.role = Role::Toggle(on);
+            s.tip = Some(tip.into());
+        }
+        a.cut_top(6.0);
+    }
+
+    // DSP / APO Quick Toggles (4-column tiles — in Stereo mode only Speaker Test is active)
     ui.text("DSP & Effects", a.cut_top(20.0).inset(2.0, 0.0), 12.0, 600, c.dim);
     a.cut_top(4.0);
-    let dsp_tiles: [(char, &str, bool, Act); 4] = [
-        (g::BOLT, "Dolby DDL", htx.ddl_active, Act::HtxToggleDdl),
-        (g::APPS, "Upmixing", htx.upmixing_active(), Act::HtxToggleUpmix),
-        (g::HEADPHONES, "8D Audio", htx.eightd_active, Act::HtxToggle8d),
-        (g::VOLUME[3], "Speaker Test", st.htx_sweep.is_some(), Act::HtxSpeakerTest),
+    let dsp_tiles: [(char, &str, bool, bool, Act); 4] = [
+        (g::BOLT, "Dolby DDL", !stereo && htx.ddl_active, !stereo, Act::HtxToggleDdl),
+        (g::APPS, "Upmixing", !stereo && htx.upmixing_active(), !stereo, Act::HtxToggleUpmix),
+        (g::HEADPHONES, "8D Audio", !stereo && htx.eightd_active, !stereo, Act::HtxToggle8d),
+        (g::VOLUME[3], "Speaker Test", st.htx_sweep.is_some(), true, Act::HtxSpeakerTest),
     ];
-    for (tile_r, (gl, name, on, act)) in a.cut_top(58.0).columns(4, 8.0).into_iter().zip(dsp_tiles) {
-        ui.p.fill(tile_r, 14.0, if on { c.accent } else { c.card });
-        ui.p.icon(gl, rect(tile_r.x, tile_r.y + 7.0, tile_r.w, 22.0), 16.0, if on { c.on_accent } else { c.text });
-        ui.center(name, rect(tile_r.x + 2.0, tile_r.bottom() - 22.0, tile_r.w - 4.0, 15.0), 10.5, 500, if on { c.on_accent } else { c.dim });
-        ui.spot(tile_r, name, 14.0, act).role = Role::Toggle(on);
+    for (tile_r, (gl, name, on, enabled, act)) in a.cut_top(58.0).columns(4, 8.0).into_iter().zip(dsp_tiles) {
+        let bg = if !enabled {
+            c.well
+        } else if on {
+            c.accent
+        } else {
+            c.card
+        };
+        let fg_icon = if !enabled {
+            c.faint.alpha(0.55)
+        } else if on {
+            c.on_accent
+        } else {
+            c.text
+        };
+        let fg_lbl = if !enabled {
+            c.faint.alpha(0.55)
+        } else if on {
+            c.on_accent
+        } else {
+            c.dim
+        };
+        ui.p.fill(tile_r, 14.0, bg);
+        ui.p.icon(gl, rect(tile_r.x, tile_r.y + 7.0, tile_r.w, 22.0), 16.0, fg_icon);
+        ui.center(name, rect(tile_r.x + 2.0, tile_r.bottom() - 22.0, tile_r.w - 4.0, 15.0), 10.5, 500, fg_lbl);
+        if enabled {
+            ui.spot(tile_r, name, 14.0, act).role = Role::Toggle(on);
+        }
     }
     a.cut_top(10.0);
 

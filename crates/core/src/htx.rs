@@ -8,6 +8,8 @@ pub const SUB_CUT_MAX: u32 = 350;
 pub const SUB_CUT_PRESETS: [u32; 3] = [120, 200, 288];
 /// Clockwise 5.1 speaker test sweep order: FL -> C -> FR -> SR -> SL -> SUB.
 pub const SWEEP_ORDER: [u8; 6] = [0, 2, 1, 5, 4, 3];
+/// Stereo 2.0 speaker test sweep order: L -> R.
+pub const STEREO_SWEEP_ORDER: [u8; 2] = [0, 1];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StageDesign {
@@ -54,6 +56,7 @@ pub struct HtxStatus {
     pub ddl_active: bool,
     pub active_preset: Option<String>,
     pub active_profile: String,
+    pub stereo_presets: Vec<String>,
     pub sub_cut_hz: u32,
     pub stage_design: Option<StageDesign>,
 }
@@ -67,8 +70,12 @@ impl HtxStatus {
         self.active_preset.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("upmixing"))
     }
 
+    pub fn stereo_preset_active(&self, key: &str) -> bool {
+        self.stereo_presets.iter().any(|p| p.eq_ignore_ascii_case(key))
+    }
+
     pub fn any_dsp_active(&self) -> bool {
-        self.ddl_active || self.upmixing_active() || self.bass_management || self.eightd_active || self.sixteend_active
+        self.ddl_active || self.upmixing_active() || !self.stereo_presets.is_empty() || self.bass_management || self.eightd_active || self.sixteend_active
     }
 
     pub fn layout_badge(&self) -> &'static str {
@@ -179,6 +186,7 @@ struct RawStatus {
     ddl_active: bool,
     active_preset: Option<String>,
     active_profile: Option<String>,
+    stereo_presets: Vec<String>,
     sub_cut_hz: u32,
     stage_design: Option<RawStageDesign>,
 }
@@ -213,6 +221,7 @@ pub fn parse_status(json: &str) -> Option<HtxStatus> {
         ddl_active: raw.ddl_active,
         active_preset: raw.active_preset,
         active_profile: raw.active_profile.unwrap_or_else(|| "User".to_string()),
+        stereo_presets: raw.stereo_presets,
         sub_cut_hz: if raw.sub_cut_hz == 0 { 288 } else { raw.sub_cut_hz.clamp(SUB_CUT_MIN, SUB_CUT_MAX) },
         stage_design,
     })

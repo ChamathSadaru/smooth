@@ -805,9 +805,10 @@ impl App {
 
     pub fn step_htx_sweep(&mut self) {
         let Some(step) = self.st.htx_sweep else { return };
-        let next = (step + 1) % smooth_core::htx::SWEEP_ORDER.len();
+        let order: &[u8] = if self.st.htx.channel_count > 0 && self.st.htx.channel_count < 6 { &smooth_core::htx::STEREO_SWEEP_ORDER } else { &smooth_core::htx::SWEEP_ORDER };
+        let next = (step + 1) % order.len();
         self.st.htx_sweep = Some(next);
-        let ch = smooth_core::htx::SWEEP_ORDER[next];
+        let ch = order[next];
         let _ = self.to.htx.send(htx::Cmd::PlayVoice(ch));
         self.dirty |= topic::HTX;
         self.after(Tick::HtxSweep, 1750);

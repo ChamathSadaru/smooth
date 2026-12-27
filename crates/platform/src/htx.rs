@@ -38,10 +38,12 @@ pub enum Cmd {
     ApplyProfile(String),
     ToggleDdl,
     ToggleUpmix(bool),
+    ToggleStereoPreset(String, bool),
     Toggle8d(bool),
     SetSubCut(u32),
     PlayVoice(u8),
     StopVoice,
+    ShowWindow,
 }
 
 struct Handle(*mut c_void);
@@ -459,6 +461,11 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxUpdate>) -
                     let _ = request(&url, "/api/apo/toggle_preset", Some(&format!(r#"{{"preset":"upmixing","enabled":{on}}}"#)));
                     should_poll = true;
                 }
+                Cmd::ToggleStereoPreset(preset, on) => {
+                    let esc = json_escape(preset);
+                    let _ = request(&url, "/api/apo/toggle_stereo_preset", Some(&format!(r#"{{"preset":"{esc}","enabled":{on}}}"#)));
+                    should_poll = true;
+                }
                 Cmd::Toggle8d(on) => {
                     let _ = request(&url, "/api/apo/toggle_8d", Some(&format!(r#"{{"enabled":{on}}}"#)));
                     should_poll = true;
@@ -485,6 +492,9 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxUpdate>) -
                 }
                 Cmd::StopVoice => {
                     stop_voice();
+                }
+                Cmd::ShowWindow => {
+                    let _ = request(&url, "/api/window/show", Some("{}"));
                 }
             }
 
