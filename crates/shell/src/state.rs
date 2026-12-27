@@ -417,6 +417,8 @@ pub struct State {
     pub htx_faders: Vec<f32>,
     /// Active step index (0..6) during sequential 5.1 Speaker Test sweep.
     pub htx_sweep: Option<usize>,
+    /// Dynamically fetched & rasterized stage SVGs synced from HomeTheaterX (`/svg/...`).
+    pub htx_svgs: std::collections::BTreeMap<String, Rc<Bitmap>>,
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
@@ -513,6 +515,7 @@ impl State {
             htx: Default::default(),
             htx_faders: vec![],
             htx_sweep: None,
+            htx_svgs: std::collections::BTreeMap::new(),
             mixer: false,
             net: Default::default(),
             battery: None,

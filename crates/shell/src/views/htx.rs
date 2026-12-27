@@ -9,6 +9,7 @@ use smooth_core::htx::{PROFILES, SUB_CUT_MAX, SUB_CUT_MIN, SUB_CUT_PRESETS, SWEE
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 const W: f32 = 424.0;
@@ -50,6 +51,8 @@ struct StageAssets {
     tinted_center: Option<Rc<Bitmap>>,
     tinted_subwoofer: Option<Rc<Bitmap>>,
     tinted_surround: Option<Rc<Bitmap>>,
+    /// Cached theme-recolored copies of dynamically synced HomeTheaterX SVGs.
+    dynamic_tinted: HashMap<(String, [u8; 3]), Rc<Bitmap>>,
 }
 
 impl StageAssets {
@@ -69,7 +72,26 @@ impl StageAssets {
             tinted_center: None,
             tinted_subwoofer: None,
             tinted_surround: None,
+            dynamic_tinted: HashMap::new(),
         }
+    }
+
+    fn resolve_svg(&mut self, st: &State, path: Option<&str>, accent: Option<Color>, fallback: Option<Rc<Bitmap>>) -> Option<Rc<Bitmap>> {
+        if let Some(p) = path {
+            if let Some(src) = st.htx_svgs.get(p) {
+                return Some(match accent {
+                    Some(target) => {
+                        let key = (p.to_string(), color_key(target));
+                        if self.dynamic_tinted.len() > 24 && !self.dynamic_tinted.contains_key(&key) {
+                            self.dynamic_tinted.clear();
+                        }
+                        self.dynamic_tinted.entry(key).or_insert_with(|| recolor_amber(src, target)).clone()
+                    }
+                    None => src.clone(),
+                });
+            }
+        }
+        fallback
     }
 
     fn ensure_tint(&mut self, target: Color) {
@@ -600,24 +622,69 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
     let (t_sec, bass_level, bass_kick, ch_peaks) = ENV.with(|env| env.borrow_mut().step(st.levels, offline || htx.muted, htx.bass_management));
 
     with_assets(|assets| {
+        let follow = st.cfg.htx.follow_accent;
+        let accent_opt = follow.then_some(c.accent);
+        let amber = Color { r: 0.96, g: 0.62, b: 0.04, a: 1.0 }; // #f59e0b (HomeTheaterX neon amber)
+        let glow_base = if follow { c.accent } else { amber };
+        let glow_k = st.cfg.htx.glow_strength;
+        let floor_y = stage.bottom() - 23.0;
+
         if !offline && htx.channel_count > 0 && htx.channel_count < 6 {
-            // Stereo / Boombox layout with subtle bass pulse + gentle micro-rumble
-            let p = (bass_level * htx.master_volume).clamp(0.0, 1.0);
-            let grow = p * 1.4;
-            let rx_jit = (t_sec * 34.0).sin() * p * 0.45;
-            let ry_jit = (t_sec * 42.0).sin() * p * 0.25;
-            let img_r = rect(stage.x + 16.0 - grow + rx_jit, stage.y + 8.0 - grow + ry_jit, stage.w - 32.0 + grow * 2.0, stage.h - 32.0 + grow * 2.0);
-            let glow_k = st.cfg.htx.glow_strength;
-            let boom_col = if st.cfg.htx.follow_accent { c.accent } else { Color { r: 0.96, g: 0.62, b: 0.04, a: 1.0 } };
-            if p > 0.03 && glow_k > 0.001 {
-                ui.p.radial_glow(img_r.cx(), img_r.cy(), img_r.w * 0.42, img_r.h * 0.52, boom_col.alpha(((0.14 + 0.24 * p) * glow_k).min(0.85)));
-            }
-            if let Some(bmp) = &assets.boombox {
-                let op = if htx.muted { 0.35 } else { 0.96 };
-                ui.p.image_fit(bmp, img_r, op);
-            }
+            // Stereo layout: render synced HomeTheaterX SVG design (split 3-piece, pair, or single) with fallback to boombox
             let l_vol = htx.channel_volumes.first().copied().unwrap_or(1.0);
             let r_vol = htx.channel_volumes.get(1).copied().unwrap_or(1.0);
+            let p_l = (ch_peaks[0].max(bass_level * 0.8) * htx.master_volume * l_vol).clamp(0.0, 1.0);
+            let p_r = (ch_peaks[1].max(bass_level * 0.8) * htx.master_volume * r_vol).clamp(0.0, 1.0);
+            let p = (bass_level * htx.master_volume).clamp(0.0, 1.0);
+            let op = if htx.muted { 0.35 } else { 0.96 };
+
+            let design = htx.stage_design.as_ref();
+            let left_bmp = assets.resolve_svg(st, design.and_then(|d| d.left_svg.as_deref()), accent_opt, None);
+            let center_bmp = assets.resolve_svg(st, design.and_then(|d| d.center_svg.as_deref()), accent_opt, None);
+            let right_bmp = assets.resolve_svg(st, design.and_then(|d| d.right_svg.as_deref()), accent_opt, None);
+
+            if left_bmp.is_some() || right_bmp.is_some() {
+                let inner = stage.inset(14.0, 8.0);
+                let max_h = (floor_y - inner.y - 2.0).max(24.0);
+                let pieces: Vec<(&Rc<Bitmap>, f32, f32, f32)> = match (&left_bmp, &center_bmp, &right_bmp) {
+                    (Some(l), Some(m), Some(r)) => vec![(l, 0.30, 0.96, p_l), (m, 0.40, 0.80, p), (r, 0.30, 0.96, p_r)],
+                    (Some(l), None, Some(r)) => vec![(l, 0.48, 0.96, p_l), (r, 0.48, 0.96, p_r)],
+                    (Some(s), _, _) | (_, _, Some(s)) => vec![(s, 0.70, 0.96, p)],
+                    _ => vec![],
+                };
+                let gap = 10.0;
+                let total_w = inner.w - gap * (pieces.len().saturating_sub(1) as f32);
+                let sum_w: f32 = pieces.iter().map(|p| p.1).sum();
+                let mut cx = inner.x + (total_w * (1.0 - sum_w).max(0.0)) * 0.5;
+                for (bmp, w_frac, h_frac, peak) in pieces {
+                    let col_w = total_w * w_frac;
+                    let h = max_h * h_frac;
+                    let base = fit_bottom(bmp, rect(cx, floor_y - h, col_w, h), floor_y);
+                    let scale = 1.0 + peak * 0.028;
+                    let sw = base.w * scale;
+                    let sh = base.h * scale;
+                    let img_r = rect(base.cx() - sw * 0.5, base.bottom() - sh, sw, sh);
+                    if peak > 0.02 && glow_k > 0.001 {
+                        let radius_boost = 1.0 + (glow_k - 1.0).max(0.0) * 0.22;
+                        let glow_a = ((0.10 + 0.24 * peak) * glow_k).min(0.95);
+                        ui.p.radial_glow(img_r.cx(), img_r.cy(), img_r.w * 0.58 * radius_boost, img_r.h * 0.48 * radius_boost, glow_base.alpha(glow_a));
+                    }
+                    ui.p.image_fit(bmp, img_r, op);
+                    cx += col_w + gap;
+                }
+            } else {
+                let grow = p * 1.4;
+                let rx_jit = (t_sec * 34.0).sin() * p * 0.45;
+                let ry_jit = (t_sec * 42.0).sin() * p * 0.25;
+                let img_r = rect(stage.x + 16.0 - grow + rx_jit, stage.y + 8.0 - grow + ry_jit, stage.w - 32.0 + grow * 2.0, stage.h - 32.0 + grow * 2.0);
+                if p > 0.03 && glow_k > 0.001 {
+                    let radius_boost = 1.0 + (glow_k - 1.0).max(0.0) * 0.22;
+                    ui.p.radial_glow(img_r.cx(), img_r.cy(), img_r.w * 0.42 * radius_boost, img_r.h * 0.52 * radius_boost, glow_base.alpha(((0.14 + 0.24 * p) * glow_k).min(0.95)));
+                }
+                if let Some(bmp) = &assets.boombox {
+                    ui.p.image_fit(bmp, img_r, op);
+                }
+            }
             let foot = rect(stage.x + 14.0, stage.bottom() - 20.0, stage.w - 28.0, 18.0);
             ui.text(&format!("L {}", percent(l_vol)), foot, 11.0, 600, c.dim);
             ui.right(&format!("R {}", percent(r_vol)), foot, 11.0, 600, c.dim);
@@ -629,23 +696,28 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
         let inner = stage.inset(10.0, 8.0);
         let gap = 5.0;
         let avail_w = inner.w - gap * 5.0;
-        let floor_y = stage.bottom() - 23.0;
         let max_stage_h = (floor_y - inner.y - 2.0).max(24.0);
-        let amber = Color { r: 0.96, g: 0.62, b: 0.04, a: 1.0 }; // #f59e0b (HomeTheaterX neon amber)
-        let follow = st.cfg.htx.follow_accent;
-        let glow_base = if follow { c.accent } else { amber };
-        let glow_k = st.cfg.htx.glow_strength;
         let warm_hi = if follow { c.accent.mix(c.text, 0.35) } else { Color { r: 1.0, g: 0.92, b: 0.55, a: 1.0 } };
-        let spk = assets.speakers(follow.then_some(c.accent));
+
+        // Prefer synced HomeTheaterX stage SVGs when available, falling back seamlessly to built-in Samsung 5.1 PNGs.
+        let (fb_tower, fb_center, fb_sub, fb_sur) = {
+            let spk = assets.speakers(accent_opt);
+            (spk.tower.cloned(), spk.center.cloned(), spk.subwoofer.cloned(), spk.surround.cloned())
+        };
+        let design = htx.stage_design.as_ref();
+        let tower = assets.resolve_svg(st, design.and_then(|d| d.tower_svg.as_deref()), accent_opt, fb_tower);
+        let center = assets.resolve_svg(st, design.and_then(|d| d.center_svg.as_deref()), accent_opt, fb_center);
+        let subwoofer = assets.resolve_svg(st, design.and_then(|d| d.subwoofer_svg.as_deref()), accent_opt, fb_sub);
+        let surround = assets.resolve_svg(st, design.and_then(|d| d.surround_svg.as_deref()), accent_opt, fb_sur);
 
         // Proportional weights (sum = 6.0) + max heights so every cabinet sits flush on the floor line.
         let slots = [
-            StageSlot { ch: 4, label: "SL", bmp: spk.surround, weight: 0.95, h_ratio: 0.56 },
-            StageSlot { ch: 0, label: "FL", bmp: spk.tower, weight: 0.85, h_ratio: 1.00 },
-            StageSlot { ch: 3, label: "SUB", bmp: spk.subwoofer, weight: 1.05, h_ratio: 0.80 },
-            StageSlot { ch: 2, label: "C", bmp: spk.center, weight: 1.35, h_ratio: 0.42 },
-            StageSlot { ch: 1, label: "FR", bmp: spk.tower, weight: 0.85, h_ratio: 1.00 },
-            StageSlot { ch: 5, label: "SR", bmp: spk.surround, weight: 0.95, h_ratio: 0.56 },
+            StageSlot { ch: 4, label: "SL", bmp: surround.as_ref(), weight: 0.95, h_ratio: 0.56 },
+            StageSlot { ch: 0, label: "FL", bmp: tower.as_ref(), weight: 0.85, h_ratio: 1.00 },
+            StageSlot { ch: 3, label: "SUB", bmp: subwoofer.as_ref(), weight: 1.05, h_ratio: 0.80 },
+            StageSlot { ch: 2, label: "C", bmp: center.as_ref(), weight: 1.35, h_ratio: 0.42 },
+            StageSlot { ch: 1, label: "FR", bmp: tower.as_ref(), weight: 0.85, h_ratio: 1.00 },
+            StageSlot { ch: 5, label: "SR", bmp: surround.as_ref(), weight: 0.95, h_ratio: 0.56 },
         ];
 
         let mut cur_x = inner.x;

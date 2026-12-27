@@ -282,7 +282,10 @@ impl App {
         let htx_url = st.cfg.htx.url.clone();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
-            htx: htx::start(htx_url, htx_active, link.post(Msg::Htx)),
+            htx: htx::start(htx_url, htx_active, {
+                let tx = link.post(Msg::Htx);
+                std::sync::Arc::new(move |u| tx(Box::new(u)))
+            }),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
@@ -1042,12 +1045,21 @@ impl App {
                     self.dirty |= topic::HTX;
                 }
             }
-            Msg::Htx(h) => {
+            Msg::Htx(upd) => {
+                let upd = *upd;
+                let mut svgs_changed = st.htx_svgs.len() != upd.svgs.len() || upd.svgs.keys().any(|k| !st.htx_svgs.contains_key(k));
+                if svgs_changed {
+                    st.htx_svgs = upd.svgs.into_iter().map(|(k, pic)| (k, Bitmap::new(pic.w, pic.h, pic.bgra.clone()))).collect();
+                } else {
+                    svgs_changed = false;
+                }
                 let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::HtxMaster | Slide::HtxChannel(_) | Slide::HtxSubCut, ..));
-                if !mine && st.htx != h {
-                    let next_vols = h.channel_volumes.clone();
-                    st.htx = h;
-                    self.animate_htx_faders(next_vols, 240);
+                if (!mine && st.htx != upd.status) || svgs_changed {
+                    if !mine {
+                        let next_vols = upd.status.channel_volumes.clone();
+                        st.htx = upd.status;
+                        self.animate_htx_faders(next_vols, 240);
+                    }
                     self.dirty |= topic::HTX;
                 }
             }

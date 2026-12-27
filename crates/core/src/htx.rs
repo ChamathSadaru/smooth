@@ -10,6 +10,34 @@ pub const SUB_CUT_PRESETS: [u32; 3] = [120, 200, 288];
 pub const SWEEP_ORDER: [u8; 6] = [0, 2, 1, 5, 4, 3];
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct StageDesign {
+    pub id: String,
+    pub name: String,
+    pub mode: String,
+    pub layout: String,
+    pub svg: Option<String>,
+    pub left_svg: Option<String>,
+    pub center_svg: Option<String>,
+    pub right_svg: Option<String>,
+    pub tower_svg: Option<String>,
+    pub subwoofer_svg: Option<String>,
+    pub surround_svg: Option<String>,
+}
+
+impl StageDesign {
+    /// Collects all unique non-empty `/svg/...` paths referenced by this stage design.
+    pub fn svg_paths(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        for p in [&self.svg, &self.left_svg, &self.center_svg, &self.right_svg, &self.tower_svg, &self.subwoofer_svg, &self.surround_svg].into_iter().flatten() {
+            if !p.is_empty() && !out.contains(&p.as_str()) {
+                out.push(p.as_str());
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HtxStatus {
     pub online: bool,
     pub active_device: String,
@@ -27,6 +55,7 @@ pub struct HtxStatus {
     pub active_preset: Option<String>,
     pub active_profile: String,
     pub sub_cut_hz: u32,
+    pub stage_design: Option<StageDesign>,
 }
 
 impl HtxStatus {
@@ -116,6 +145,22 @@ struct RawSolo {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
+struct RawStageDesign {
+    id: String,
+    name: String,
+    mode: String,
+    layout: String,
+    svg: Option<String>,
+    left_svg: Option<String>,
+    center_svg: Option<String>,
+    right_svg: Option<String>,
+    tower_svg: Option<String>,
+    subwoofer_svg: Option<String>,
+    surround_svg: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct RawStatus {
     active_device: Option<String>,
     channel_count: u8,
@@ -135,11 +180,25 @@ struct RawStatus {
     active_preset: Option<String>,
     active_profile: Option<String>,
     sub_cut_hz: u32,
+    stage_design: Option<RawStageDesign>,
 }
 
 /// Parses HomeTheaterX `GET /api/status` JSON into normalized `HtxStatus`.
 pub fn parse_status(json: &str) -> Option<HtxStatus> {
     let raw: RawStatus = serde_json::from_str(json).ok()?;
+    let stage_design = raw.stage_design.filter(|d| !d.id.is_empty()).map(|d| StageDesign {
+        id: d.id,
+        name: d.name,
+        mode: d.mode,
+        layout: d.layout,
+        svg: d.svg,
+        left_svg: d.left_svg,
+        center_svg: d.center_svg,
+        right_svg: d.right_svg,
+        tower_svg: d.tower_svg,
+        subwoofer_svg: d.subwoofer_svg,
+        surround_svg: d.surround_svg,
+    });
     Some(HtxStatus {
         online: true,
         active_device: raw.active_device.unwrap_or_default(),
@@ -155,6 +214,7 @@ pub fn parse_status(json: &str) -> Option<HtxStatus> {
         active_preset: raw.active_preset,
         active_profile: raw.active_profile.unwrap_or_else(|| "User".to_string()),
         sub_cut_hz: if raw.sub_cut_hz == 0 { 288 } else { raw.sub_cut_hz.clamp(SUB_CUT_MIN, SUB_CUT_MAX) },
+        stage_design,
     })
 }
 

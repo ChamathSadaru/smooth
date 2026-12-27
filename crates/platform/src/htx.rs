@@ -1,7 +1,9 @@
 //! Local loopback HTTP bridge to the HomeTheaterX Python backend (`http://127.0.0.1:5000/api/*`).
 //! Runs on a dedicated background thread and posts normalized `HtxStatus` updates back to the shell.
+use crate::image::Pixels;
 use crate::Post;
 use smooth_core::htx::{parse_status, HtxStatus};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -12,6 +14,13 @@ use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::System::Com::*;
+
+/// Status snapshot plus any dynamically fetched & rasterized stage SVGs from HomeTheaterX.
+#[derive(Clone)]
+pub struct HtxUpdate {
+    pub status: HtxStatus,
+    pub svgs: BTreeMap<String, Arc<Pixels>>,
+}
 
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -305,6 +314,31 @@ unsafe fn play_voice_wasapi(src_rate: u32, samples: &[f32], ch: u8, gen: u64) ->
     res
 }
 
+/// Rasterizes raw SVG bytes into a crisp premultiplied-BGRA `Pixels` scaled to `max_dim`.
+fn render_svg(svg_bytes: &[u8], max_dim: u32) -> Option<Pixels> {
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(svg_bytes, &opt).ok()?;
+    let size = tree.size();
+    let (sw, sh) = (size.width(), size.height());
+    if sw <= 0.0 || sh <= 0.0 {
+        return None;
+    }
+    let scale = max_dim as f32 / sw.max(sh);
+    let pw = (sw * scale).round().clamp(1.0, max_dim as f32) as u32;
+    let ph = (sh * scale).round().clamp(1.0, max_dim as f32) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(pw, ph)?;
+    let sx = pw as f32 / sw;
+    let sy = ph as f32 / sh;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+    // tiny-skia stores premultiplied RGBA; convert to premultiplied BGRA for Direct2D Bitmap.
+    let rgba = pixmap.data();
+    let mut bgra = Vec::with_capacity(rgba.len());
+    for &[r, g, b, a] in rgba.as_chunks::<4>().0 {
+        bgra.extend_from_slice(&[b, g, r, a]);
+    }
+    Some(Pixels { w: pw, h: ph, bgra })
+}
+
 fn fetch_status(base_url: &str) -> HtxStatus {
     request(base_url, "/api/status", None).ok().and_then(|body| parse_status(&body)).unwrap_or_else(HtxStatus::offline)
 }
@@ -322,14 +356,16 @@ fn json_escape(s: &str) -> String {
 }
 
 /// Starts the HomeTheaterX background worker. Runs until the returned `Sender` is dropped.
-pub fn start(initial_url: String, initial_active: bool, post: Post<HtxStatus>) -> Sender<Cmd> {
+pub fn start(initial_url: String, initial_active: bool, post: Post<HtxUpdate>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     crate::util::thread("htx", move || {
         let mut url = initial_url;
         let mut watch = false;
         let mut active = initial_active;
         let mut last = HtxStatus::offline();
+        let mut last_svg_keys: Vec<String> = Vec::new();
         let mut voice_cache: [Option<(u32, Arc<Vec<f32>>)>; 6] = Default::default();
+        let mut svg_cache: HashMap<String, Option<Arc<Pixels>>> = HashMap::new();
         let mut settle_until: Option<Instant> = None;
         let mut next = if active {
             Cmd::Refresh
@@ -361,6 +397,8 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxStatus>) -
                     if *u != url {
                         url = u.clone();
                         voice_cache = Default::default();
+                        svg_cache.clear();
+                        last_svg_keys.clear();
                         should_poll = active || watch;
                     }
                 }
@@ -454,9 +492,20 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxStatus>) -
             if should_poll && settled && !url.is_empty() {
                 settle_until = None;
                 let now = fetch_status(&url);
-                if now != last {
+                let mut active_svgs = BTreeMap::new();
+                if let Some(design) = &now.stage_design {
+                    for path in design.svg_paths() {
+                        let entry = svg_cache.entry(path.to_string()).or_insert_with(|| request_bytes(&url, path, None, 512 * 1024).ok().and_then(|bytes| render_svg(&bytes, 280)).map(Arc::new));
+                        if let Some(pic) = entry {
+                            active_svgs.insert(path.to_string(), Arc::clone(pic));
+                        }
+                    }
+                }
+                let svg_keys: Vec<String> = active_svgs.keys().cloned().collect();
+                if now != last || svg_keys != last_svg_keys {
                     last = now.clone();
-                    post(now);
+                    last_svg_keys = svg_keys;
+                    post(HtxUpdate { status: now, svgs: active_svgs });
                 }
             }
 
