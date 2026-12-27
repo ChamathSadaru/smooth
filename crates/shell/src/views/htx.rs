@@ -287,23 +287,24 @@ pub fn draw_embedded(ui: &mut Ui, mut a: Rect) {
     if let Some(&sub_vol) = htx.channel_volumes.get(3) {
         let mut row = a.cut_top(34.0).inset(2.0, 1.0);
         let is_solo = htx.solo_channel == Some(3);
-        let pill = row.cut_left(44.0).center(42.0, 22.0);
-        ui.p.fill(pill, 7.0, if is_solo { c.accent } else { c.card });
+        let pill = row.cut_left(44.0).center(42.0, 24.0);
+        ui.p.fill(pill, 8.0, if is_solo { c.accent } else { c.card });
         ui.center("SUB", pill, 11.0, 600, if is_solo { c.on_accent } else { c.text });
         let solo_act = if is_solo { Act::HtxSolo(None) } else { Act::HtxSolo(Some(3)) };
-        ui.spot(pill, "Solo SUB", 7.0, solo_act).role = Role::Toggle(is_solo);
+        ui.spot(pill, "Solo SUB", 8.0, solo_act).role = Role::Toggle(is_solo);
 
         row.cut_left(8.0);
         ui.right(&percent(sub_vol), row.cut_right(42.0), 11.5, 600, c.dim);
         row.cut_right(8.0);
 
         let v = sub_vol.clamp(0.0, 1.0);
-        let bar = rect(row.x, row.cy() - 3.0, row.w, 6.0);
-        ui.p.fill(bar, 3.0, c.track);
+        let bar = rect(row.x, row.cy() - 14.0, row.w, 28.0);
+        let q = bar.h / 2.0;
+        ui.p.fill(bar, q, c.track);
         let fill_col = if is_solo { c.warn } else { c.accent };
-        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(6.0), 6.0), 3.0, fill_col);
-        ui.p.circle(bar.x + 6.0 + (bar.w - 12.0) * v, bar.cy(), 6.0, fill_col.mix(c.text, 0.35));
-        let sl = ui.spot(row, "SUB Volume", 0.0, Act::Slide(Slide::HtxChannel(3)));
+        let fill_w = (bar.h + (bar.w - bar.h) * v).max(bar.h);
+        ui.p.fill(rect(bar.x, bar.y, fill_w, bar.h), q, fill_col);
+        let sl = ui.spot(bar, "SUB Volume", q, Act::Slide(Slide::HtxChannel(3)));
         sl.role = Role::Slider;
         sl.glow = None;
         sl.value = v;
@@ -335,7 +336,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         280.0
     } else {
         let ch_count = st.htx.channel_volumes.len().min(8) as f32;
-        let channels_h = if ch_count > 0.0 { 24.0 + ch_count * 34.0 + 10.0 } else { 0.0 };
+        let channels_h = if ch_count > 0.0 { 30.0 + ch_count * 34.0 + 10.0 } else { 0.0 };
         // Header + Stage + Master + Profiles + Channels + DSP grid + Footer
         PAD * 2.0 + 44.0 + STAGE_H + 12.0 + 48.0 + 66.0 + channels_h + 92.0 + 38.0
     };
@@ -413,9 +414,9 @@ pub fn draw(ui: &mut Ui) {
 
     // Per-Channel Faders (5.1 / 2.0)
     if !htx.channel_volumes.is_empty() {
-        let mut ch_head = a.cut_top(20.0).inset(2.0, 0.0);
+        let mut ch_head = a.cut_top(26.0).inset(2.0, 0.0);
         if htx.solo_channel.is_some() {
-            let clear_w = ui.p.measure("Clear Solo", 11.5, 600) + 16.0;
+            let clear_w = ui.p.measure("Clear Solo", 13.0, 600) + 24.0;
             ui.button(ch_head.cut_right(clear_w), None, "Clear Solo", Kind::Quiet, Act::HtxSolo(None));
         }
         ui.text("Channel Levels", ch_head, 12.0, 600, c.dim);
@@ -427,11 +428,11 @@ pub fn draw(ui: &mut Ui) {
             let locked = htx.is_channel_locked(idx);
             let is_solo = htx.solo_channel == Some(idx as u8);
 
-            let pill = row.cut_left(44.0).center(42.0, 22.0);
-            ui.p.fill(pill, 7.0, if is_solo { c.accent } else { c.card });
+            let pill = row.cut_left(44.0).center(42.0, 24.0);
+            ui.p.fill(pill, 8.0, if is_solo { c.accent } else { c.card });
             ui.center(label, pill, 11.0, 600, if is_solo { c.on_accent } else { c.text });
             let solo_act = if is_solo { Act::HtxSolo(None) } else { Act::HtxSolo(Some(idx as u8)) };
-            let solo_spot = ui.spot(pill, &format!("Solo {label}"), 7.0, solo_act);
+            let solo_spot = ui.spot(pill, &format!("Solo {label}"), 8.0, solo_act);
             solo_spot.role = Role::Toggle(is_solo);
 
             row.cut_left(8.0);
@@ -440,8 +441,9 @@ pub fn draw(ui: &mut Ui) {
             row.cut_right(8.0);
 
             let v = vol.clamp(0.0, 1.0);
-            let bar = rect(row.x, row.cy() - 3.0, row.w, 6.0);
-            ui.p.fill(bar, 3.0, c.track);
+            let bar = rect(row.x, row.cy() - 14.0, row.w, 28.0);
+            let q = bar.h / 2.0;
+            ui.p.fill(bar, q, c.track);
             let fill_col = if locked {
                 c.faint
             } else if is_solo {
@@ -449,10 +451,10 @@ pub fn draw(ui: &mut Ui) {
             } else {
                 c.accent
             };
-            ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(6.0), 6.0), 3.0, fill_col);
+            let fill_w = (bar.h + (bar.w - bar.h) * v).max(bar.h);
+            ui.p.fill(rect(bar.x, bar.y, fill_w, bar.h), q, fill_col);
             if !locked {
-                ui.p.circle(bar.x + 6.0 + (bar.w - 12.0) * v, bar.cy(), 6.0, fill_col.mix(c.text, 0.35));
-                let sl = ui.spot(row, &format!("{label} Volume"), 0.0, Act::Slide(Slide::HtxChannel(idx as u8)));
+                let sl = ui.spot(bar, &format!("{label} Volume"), q, Act::Slide(Slide::HtxChannel(idx as u8)));
                 sl.role = Role::Slider;
                 sl.glow = None;
                 sl.value = v;

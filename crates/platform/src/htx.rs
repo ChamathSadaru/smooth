@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Media::Audio::*;
@@ -328,6 +328,7 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxStatus>) -
         let mut active = initial_active;
         let mut last = HtxStatus::offline();
         let mut voice_cache: [Option<(u32, Arc<Vec<f32>>)>; 6] = Default::default();
+        let mut settle_until: Option<Instant> = None;
         let mut next = if active {
             Cmd::Refresh
         } else {
@@ -364,7 +365,7 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxStatus>) -
                 Cmd::MasterVolume(v) => {
                     let pct = (v.clamp(0.0, 1.0) * 100.0).round() as u32;
                     let _ = request(&url, "/api/master_volume", Some(&format!(r#"{{"volume":{pct}}}"#)));
-                    should_poll = true;
+                    settle_until = Some(Instant::now() + Duration::from_millis(500));
                 }
                 Cmd::ToggleMute => {
                     let _ = request(&url, "/api/toggle_mute", Some("{}"));
@@ -373,7 +374,7 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxStatus>) -
                 Cmd::ChannelVolume(ch, v) => {
                     let pct = (v.clamp(0.0, 1.0) * 100.0).round() as u32;
                     let _ = request(&url, "/api/channel_volume", Some(&format!(r#"{{"channel":{ch},"volume":{pct}}}"#)));
-                    should_poll = true;
+                    settle_until = Some(Instant::now() + Duration::from_millis(500));
                 }
                 Cmd::ResetBalance => {
                     let _ = request(&url, "/api/reset_balance", Some("{}"));
@@ -428,7 +429,9 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxStatus>) -
                 }
             }
 
-            if should_poll && !url.is_empty() {
+            let settled = settle_until.is_none_or(|t| Instant::now() >= t);
+            if should_poll && settled && !url.is_empty() {
+                settle_until = None;
                 let now = fetch_status(&url);
                 if now != last {
                     last = now.clone();
