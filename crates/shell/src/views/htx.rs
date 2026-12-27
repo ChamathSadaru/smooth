@@ -421,11 +421,11 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
 
     with_assets(|assets| {
         if !offline && htx.channel_count > 0 && htx.channel_count < 6 {
-            // Stereo / Boombox layout with live bass envelope + micro-rumble
+            // Stereo / Boombox layout with subtle bass pulse + gentle micro-rumble
             let p = (bass_level * htx.master_volume).clamp(0.0, 1.0);
-            let grow = p * 3.0;
-            let rx_jit = (t_sec * 47.0).sin() * p * 1.1;
-            let ry_jit = (t_sec * 58.0).sin() * p * 0.5;
+            let grow = p * 1.4;
+            let rx_jit = (t_sec * 34.0).sin() * p * 0.45;
+            let ry_jit = (t_sec * 42.0).sin() * p * 0.25;
             let img_r = rect(stage.x + 16.0 - grow + rx_jit, stage.y + 8.0 - grow + ry_jit, stage.w - 32.0 + grow * 2.0, stage.h - 32.0 + grow * 2.0);
             if p > 0.03 {
                 ui.p.radial_glow(img_r.cx(), img_r.cy(), img_r.w * 0.42, img_r.h * 0.52, c.accent.alpha(0.18 + 0.36 * p));
@@ -473,16 +473,16 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
 
             let base_h = (r.h - 22.0 - top_pad).max(20.0);
             let base_w = r.w - 4.0;
-            // HomeTheaterX cabinet dynamics tuned for crisp visibility at compact widget scale:
-            // - Subwoofer: punchy thump scale (up to +8.5%) + measured micro-rumble (dx, dy)
-            // - Towers / Center / Surrounds: lively scale pulse (up to +9.5%)
+            // Fine-tuned hi-fi cabinet dynamics (subtle, realistic pulse without excessive shake):
+            // - Subwoofer: tight thump (+3.0%) + gentle micro-rumble (<= 0.55px)
+            // - Towers / Center / Surrounds: refined scale pulse (+2.2%..+2.8%)
             let (dx, dy, scale_mul) = if ch == 3 {
-                let s = if bass_level > 0.008 { bass_level * gain } else { 0.0 };
-                let jx = (t_sec * 47.0).sin() * s * 2.2;
-                let jy = (t_sec * 58.0).sin() * s * 1.1;
-                (jx, jy, 1.0 + s * 0.085)
+                let s = if bass_level > 0.015 { bass_level * gain } else { 0.0 };
+                let jx = (t_sec * 34.0).sin() * s * 0.55;
+                let jy = (t_sec * 42.0).sin() * s * 0.28;
+                (jx, jy, 1.0 + s * 0.030)
             } else {
-                let mult = if matches!(ch, 4 | 5) { 0.075 } else { 0.095 };
+                let mult = if matches!(ch, 4 | 5) { 0.022 } else { 0.028 };
                 (0.0, 0.0, 1.0 + ch_peak * mult)
             };
             let sw = base_w * scale_mul;
