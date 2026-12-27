@@ -264,27 +264,32 @@ pub fn draw_embedded(ui: &mut Ui, mut a: Rect) {
     a.cut_top(10.0);
     draw_stage(ui, stage, false);
 
-    // Master Volume Slider + Mute Toggle
+    // Master Volume Slider (locked in 5.1 mode — use Home Theater remote) + Mute Toggle
     let mut master = a.cut_top(36.0);
     a.cut_top(8.0);
     let mute_btn = master.cut_right(36.0);
     master.cut_right(6.0);
-    let vol_val = if htx.muted { 0.0 } else { htx.master_volume };
-    let vol_glyph = if htx.muted || vol_val < 0.01 {
-        g::MUTE
-    } else if vol_val < 0.33 {
-        g::VOLUME[1]
-    } else if vol_val < 0.66 {
-        g::VOLUME[2]
+    if htx.channel_count >= 6 {
+        draw_locked_master(ui, master);
     } else {
-        g::VOLUME[3]
-    };
-    ui.slider(master, vol_val, Some(vol_glyph), "Master Volume", Slide::HtxMaster);
+        let vol_val = if htx.muted { 0.0 } else { htx.master_volume };
+        let vol_glyph = if htx.muted || vol_val < 0.01 {
+            g::MUTE
+        } else if vol_val < 0.33 {
+            g::VOLUME[1]
+        } else if vol_val < 0.66 {
+            g::VOLUME[2]
+        } else {
+            g::VOLUME[3]
+        };
+        ui.slider(master, vol_val, Some(vol_glyph), "Master Volume", Slide::HtxMaster);
+    }
     let m_spot = ui.icon_button(mute_btn, if htx.muted { g::MUTE } else { g::VOLUME[3] }, if htx.muted { tr("Unmute") } else { tr("Mute") }, Act::HtxMute);
     m_spot.role = Role::Toggle(htx.muted);
 
     // Quick Subwoofer Level Slider (unlocked via Equalizer APO)
-    if let Some(&sub_vol) = htx.channel_volumes.get(3) {
+    if htx.channel_volumes.get(3).is_some() {
+        let sub_vol = st.htx_fader(3);
         let mut row = a.cut_top(34.0).inset(2.0, 1.0);
         let is_solo = htx.solo_channel == Some(3);
         let pill = row.cut_left(44.0).center(42.0, 24.0);
@@ -386,22 +391,26 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(12.0);
     draw_stage(ui, stage, false);
 
-    // Master Volume Slider + Mute Toggle
+    // Master Volume Slider (locked in 5.1 mode — use Home Theater remote) + Mute Toggle
     let mut master = a.cut_top(38.0);
     a.cut_top(10.0);
     let mute_btn = master.cut_right(38.0);
     master.cut_right(6.0);
-    let vol_val = if htx.muted { 0.0 } else { htx.master_volume };
-    let vol_glyph = if htx.muted || vol_val < 0.01 {
-        g::MUTE
-    } else if vol_val < 0.33 {
-        g::VOLUME[1]
-    } else if vol_val < 0.66 {
-        g::VOLUME[2]
+    if htx.channel_count >= 6 {
+        draw_locked_master(ui, master);
     } else {
-        g::VOLUME[3]
-    };
-    ui.slider(master, vol_val, Some(vol_glyph), "Master Volume", Slide::HtxMaster);
+        let vol_val = if htx.muted { 0.0 } else { htx.master_volume };
+        let vol_glyph = if htx.muted || vol_val < 0.01 {
+            g::MUTE
+        } else if vol_val < 0.33 {
+            g::VOLUME[1]
+        } else if vol_val < 0.66 {
+            g::VOLUME[2]
+        } else {
+            g::VOLUME[3]
+        };
+        ui.slider(master, vol_val, Some(vol_glyph), "Master Volume", Slide::HtxMaster);
+    }
     let m_spot = ui.icon_button(mute_btn, if htx.muted { g::MUTE } else { g::VOLUME[3] }, if htx.muted { tr("Unmute") } else { tr("Mute") }, Act::HtxMute);
     m_spot.role = Role::Toggle(htx.muted);
 
@@ -422,7 +431,8 @@ pub fn draw(ui: &mut Ui) {
         ui.text("Channel Levels", ch_head, 12.0, 600, c.dim);
         a.cut_top(4.0);
 
-        for (idx, &vol) in htx.channel_volumes.iter().take(8).enumerate() {
+        for idx in 0..htx.channel_volumes.len().min(8) {
+            let vol = st.htx_fader(idx);
             let mut row = a.cut_top(34.0).inset(2.0, 1.0);
             let label = htx.channel_label(idx);
             let locked = htx.is_channel_locked(idx);
@@ -482,6 +492,14 @@ pub fn draw(ui: &mut Ui) {
 
     // Footer: Reset Balance
     ui.button(a.cut_top(34.0), Some(g::RESTART), "Reset Balance & Effects", Kind::Normal, Act::HtxResetBalance);
+}
+
+fn draw_locked_master(ui: &mut Ui, r: Rect) {
+    let c = ui.c;
+    let q = r.h / 2.0;
+    ui.p.fill(r, q, c.well);
+    ui.p.icon(g::LOCK, rect(r.x + 12.0, r.y, 18.0, r.h), 13.0, c.faint);
+    ui.center("Control volume on your Home Theater", rect(r.x + 28.0, r.y, r.w - 40.0, r.h), 12.0, 500, c.dim);
 }
 
 fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {

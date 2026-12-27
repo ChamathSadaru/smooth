@@ -556,17 +556,25 @@ impl App {
             }),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
             Slide::HtxMaster => {
-                self.st.htx.master_volume = v;
-                if self.st.htx.muted && v > 0.0 {
-                    self.st.htx.muted = false;
+                if self.st.htx.channel_count < 6 {
+                    self.st.htx.master_volume = v;
+                    if self.st.htx.muted && v > 0.0 {
+                        self.st.htx.muted = false;
+                    }
+                    let _ = self.to.htx.send(smooth_platform::htx::Cmd::MasterVolume(v));
+                    self.dirty |= topic::HTX;
                 }
-                let _ = self.to.htx.send(smooth_platform::htx::Cmd::MasterVolume(v));
-                self.dirty |= topic::HTX;
             }
             Slide::HtxChannel(ch) => {
                 let idx = *ch as usize;
                 if !self.st.htx.is_channel_locked(idx) {
+                    self.htx_anim = None;
                     if let Some(slot) = self.st.htx.channel_volumes.get_mut(idx) {
+                        *slot = v;
+                    }
+                    if self.st.htx_faders.len() != self.st.htx.channel_volumes.len() {
+                        self.st.htx_faders = self.st.htx.channel_volumes.clone();
+                    } else if let Some(slot) = self.st.htx_faders.get_mut(idx) {
                         *slot = v;
                     }
                     let _ = self.to.htx.send(smooth_platform::htx::Cmd::ChannelVolume(*ch, v));

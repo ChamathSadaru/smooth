@@ -43,6 +43,8 @@ pub enum Tick {
     Pill,
     /// Top notification island phase transition.
     NotifIsland,
+    /// Smooth HomeTheaterX channel fader glide animation.
+    HtxAnim,
     Windows,
     /// Is anything covering a screen?
     Look,
@@ -154,6 +156,13 @@ pub struct Run {
     pub screens: u32,
 }
 
+pub struct HtxFaderAnim {
+    from: Vec<f32>,
+    to: Vec<f32>,
+    started: Instant,
+    duration: Duration,
+}
+
 pub struct App {
     pub gfx: Rc<Gfx>,
     pub st: State,
@@ -167,6 +176,7 @@ pub struct App {
     pub shown: Shown,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
+    pub htx_anim: Option<HtxFaderAnim>,
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
@@ -293,6 +303,7 @@ impl App {
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
+            htx_anim: None,
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
@@ -744,6 +755,37 @@ impl App {
                 }
             }
             Tick::TrayMenu => self.tray_foreground(true),
+            Tick::HtxAnim => self.step_htx_faders(),
+        }
+    }
+
+    pub fn animate_htx_faders(&mut self, targets: Vec<f32>, ms: u64) {
+        if self.st.htx_faders.len() != targets.len() {
+            self.st.htx_faders = targets;
+            self.htx_anim = None;
+            return;
+        }
+        let changed = self.st.htx_faders.iter().zip(&targets).any(|(a, b)| (a - b).abs() > 0.005);
+        if !changed {
+            self.st.htx_faders = targets;
+            self.htx_anim = None;
+            return;
+        }
+        self.htx_anim = Some(HtxFaderAnim { from: self.st.htx_faders.clone(), to: targets, started: Instant::now(), duration: Duration::from_millis(ms) });
+        self.after(Tick::HtxAnim, 16);
+    }
+
+    fn step_htx_faders(&mut self) {
+        let Some(anim) = &self.htx_anim else { return };
+        let t = (anim.started.elapsed().as_secs_f32() / anim.duration.as_secs_f32().max(0.001)).clamp(0.0, 1.0);
+        let e = 1.0 - (1.0 - t).powi(3);
+        self.st.htx_faders = anim.from.iter().zip(&anim.to).map(|(a, b)| a + (b - a) * e).collect();
+        self.dirty |= topic::HTX;
+        if t < 1.0 {
+            self.after(Tick::HtxAnim, 16);
+        } else {
+            self.st.htx_faders = anim.to.clone();
+            self.htx_anim = None;
         }
     }
 
@@ -982,7 +1024,9 @@ impl App {
             Msg::Htx(h) => {
                 let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::HtxMaster | Slide::HtxChannel(_), ..));
                 if !mine && st.htx != h {
+                    let next_vols = h.channel_volumes.clone();
                     st.htx = h;
+                    self.animate_htx_faders(next_vols, 240);
                     self.dirty |= topic::HTX;
                 }
             }

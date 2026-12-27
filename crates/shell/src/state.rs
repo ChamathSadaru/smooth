@@ -411,6 +411,8 @@ pub struct State {
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub htx: smooth_core::htx::HtxStatus,
+    /// Smoothly animated display values for HomeTheaterX channel faders.
+    pub htx_faders: Vec<f32>,
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
@@ -505,6 +507,7 @@ impl State {
             levels: Default::default(),
             sound: Default::default(),
             htx: Default::default(),
+            htx_faders: vec![],
             mixer: false,
             net: Default::default(),
             battery: None,
@@ -572,6 +575,9 @@ impl State {
     }
     pub fn clock(&self, minutes: i64) -> String {
         smooth_core::date::clock(minutes, self.h24())
+    }
+    pub fn htx_fader(&self, idx: usize) -> f32 {
+        self.htx_faders.get(idx).or_else(|| self.htx.channel_volumes.get(idx)).copied().unwrap_or(1.0)
     }
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())

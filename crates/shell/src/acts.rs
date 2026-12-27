@@ -434,11 +434,13 @@ impl App {
                 self.dirty |= topic::HTX;
             }
             Act::HtxResetBalance => {
+                let n = self.st.htx.channel_volumes.len();
                 self.st.htx.channel_volumes.fill(1.0);
                 self.st.htx.solo_channel = None;
                 self.st.htx.bass_management = false;
                 self.st.htx.eightd_active = false;
                 self.st.htx.sixteend_active = false;
+                self.animate_htx_faders(vec![1.0; n], 260);
                 let _ = self.to.htx.send(htx::Cmd::ResetBalance);
                 self.dirty |= topic::HTX;
             }
