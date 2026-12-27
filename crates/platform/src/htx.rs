@@ -408,7 +408,8 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxUpdate>) -
                 Cmd::MasterVolume(v) => {
                     let pct = (v.clamp(0.0, 1.0) * 100.0).round() as u32;
                     let _ = request(&url, "/api/master_volume", Some(&format!(r#"{{"volume":{pct}}}"#)));
-                    settle_until = Some(Instant::now() + Duration::from_millis(500));
+                    last.master_volume = pct as f32 / 100.0;
+                    settle_until = Some(Instant::now() + Duration::from_millis(800));
                 }
                 Cmd::ToggleMute => {
                     let _ = request(&url, "/api/toggle_mute", Some("{}"));
@@ -417,7 +418,10 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxUpdate>) -
                 Cmd::ChannelVolume(ch, v) => {
                     let pct = (v.clamp(0.0, 1.0) * 100.0).round() as u32;
                     let _ = request(&url, "/api/channel_volume", Some(&format!(r#"{{"channel":{ch},"volume":{pct}}}"#)));
-                    settle_until = Some(Instant::now() + Duration::from_millis(500));
+                    if let Some(slot) = last.channel_volumes.get_mut(*ch as usize) {
+                        *slot = pct as f32 / 100.0;
+                    }
+                    settle_until = Some(Instant::now() + Duration::from_millis(800));
                 }
                 Cmd::ResetBalance => {
                     let _ = request(&url, "/api/reset_balance", Some("{}"));
