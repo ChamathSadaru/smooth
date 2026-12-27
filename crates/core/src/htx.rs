@@ -3,6 +3,11 @@
 use serde::{Deserialize, Deserializer};
 
 pub const PROFILES: &[&str] = &["User", "Movie", "Music", "Game", "Night"];
+pub const SUB_CUT_MIN: u32 = 80;
+pub const SUB_CUT_MAX: u32 = 350;
+pub const SUB_CUT_PRESETS: [u32; 3] = [120, 200, 288];
+/// Clockwise 5.1 speaker test sweep order: FL -> C -> FR -> SR -> SL -> SUB.
+pub const SWEEP_ORDER: [u8; 6] = [0, 2, 1, 5, 4, 3];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HtxStatus {
@@ -19,6 +24,7 @@ pub struct HtxStatus {
     pub eightd_active: bool,
     pub sixteend_active: bool,
     pub ddl_active: bool,
+    pub active_preset: Option<String>,
     pub active_profile: String,
     pub sub_cut_hz: u32,
 }
@@ -28,8 +34,12 @@ impl HtxStatus {
         Self::default()
     }
 
+    pub fn upmixing_active(&self) -> bool {
+        self.active_preset.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("upmixing"))
+    }
+
     pub fn any_dsp_active(&self) -> bool {
-        self.ddl_active || self.bass_management || self.eightd_active || self.sixteend_active
+        self.ddl_active || self.upmixing_active() || self.bass_management || self.eightd_active || self.sixteend_active
     }
 
     pub fn layout_badge(&self) -> &'static str {
@@ -56,7 +66,7 @@ impl HtxStatus {
         if let Some(s) = self.solo_channel {
             return s as usize != ch;
         }
-        !self.ddl_active && !self.eightd_active && !self.sixteend_active && matches!(ch, 2 | 4 | 5)
+        !self.ddl_active && !self.upmixing_active() && !self.eightd_active && !self.sixteend_active && matches!(ch, 2 | 4 | 5)
     }
 
     /// Short display label for a channel index.
@@ -122,6 +132,7 @@ struct RawStatus {
     sixteend_apo_active: bool,
     #[serde(deserialize_with = "de_boolish")]
     ddl_active: bool,
+    active_preset: Option<String>,
     active_profile: Option<String>,
     sub_cut_hz: u32,
 }
@@ -141,8 +152,9 @@ pub fn parse_status(json: &str) -> Option<HtxStatus> {
         eightd_active: raw.eightd_apo_active,
         sixteend_active: raw.sixteend_apo_active,
         ddl_active: raw.ddl_active,
+        active_preset: raw.active_preset,
         active_profile: raw.active_profile.unwrap_or_else(|| "User".to_string()),
-        sub_cut_hz: if raw.sub_cut_hz == 0 { 80 } else { raw.sub_cut_hz },
+        sub_cut_hz: if raw.sub_cut_hz == 0 { 288 } else { raw.sub_cut_hz.clamp(SUB_CUT_MIN, SUB_CUT_MAX) },
     })
 }
 
@@ -193,7 +205,7 @@ mod tests {
         assert_eq!(st.layout_badge(), "2.0");
         assert!(st.muted);
         assert_eq!(st.active_profile, "User");
-        assert_eq!(st.sub_cut_hz, 80);
+        assert_eq!(st.sub_cut_hz, 288);
         assert_eq!(st.channel_label(0), "L");
         assert_eq!(st.channel_label(1), "R");
     }

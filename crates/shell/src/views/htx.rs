@@ -5,7 +5,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Bitmap;
 use smooth_core::color::Color;
-use smooth_core::htx::PROFILES;
+use smooth_core::htx::{PROFILES, SUB_CUT_MAX, SUB_CUT_MIN, SUB_CUT_PRESETS, SWEEP_ORDER};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use std::cell::RefCell;
@@ -303,16 +303,8 @@ pub fn draw_embedded(ui: &mut Ui, mut a: Rect) {
         row.cut_right(8.0);
 
         let v = sub_vol.clamp(0.0, 1.0);
-        let bar = rect(row.x, row.cy() - 14.0, row.w, 28.0);
-        let q = bar.h / 2.0;
-        ui.p.fill(bar, q, c.track);
         let fill_col = if is_solo { c.warn } else { c.accent };
-        let fill_w = (bar.h + (bar.w - bar.h) * v).max(bar.h);
-        ui.p.fill(rect(bar.x, bar.y, fill_w, bar.h), q, fill_col);
-        let sl = ui.spot(bar, "SUB Volume", q, Act::Slide(Slide::HtxChannel(3)));
-        sl.role = Role::Slider;
-        sl.glow = None;
-        sl.value = v;
+        draw_studio_fader(ui, row, v, fill_col, false, "SUB Volume", Slide::HtxChannel(3));
         a.cut_top(6.0);
     }
 
@@ -324,9 +316,9 @@ pub fn draw_embedded(ui: &mut Ui, mut a: Rect) {
     // DSP / APO Quick Toggles
     let dsp_tiles: [(char, &str, bool, Act); 4] = [
         (g::BOLT, "Dolby DDL", htx.ddl_active, Act::HtxToggleDdl),
-        (g::SPEAKER, "Bass Mgmt", htx.bass_management, Act::HtxToggleBass),
+        (g::APPS, "Upmixing", htx.upmixing_active(), Act::HtxToggleUpmix),
         (g::HEADPHONES, "8D Audio", htx.eightd_active, Act::HtxToggle8d),
-        (g::SPEED, "16D Audio", htx.sixteend_active, Act::HtxToggle16d),
+        (g::VOLUME[3], "Speaker Test", st.htx_sweep.is_some(), Act::HtxSpeakerTest),
     ];
     for (tile_r, (gl, name, on, act)) in a.cut_top(54.0).columns(4, 8.0).into_iter().zip(dsp_tiles) {
         ui.p.fill(tile_r, 13.0, if on { c.accent } else { c.card });
@@ -341,9 +333,10 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         280.0
     } else {
         let ch_count = st.htx.channel_volumes.len().min(8) as f32;
-        let channels_h = if ch_count > 0.0 { 30.0 + ch_count * 34.0 + 10.0 } else { 0.0 };
-        // Header + Stage + Master + Profiles + Channels + DSP grid + Footer
-        PAD * 2.0 + 44.0 + STAGE_H + 12.0 + 48.0 + 66.0 + channels_h + 92.0 + 38.0
+        let channels_h = if ch_count > 0.0 { 30.0 + ch_count * 30.0 + 8.0 } else { 0.0 };
+        let sub_cut_h = if st.htx.channel_count >= 6 { 64.0 } else { 0.0 };
+        // Header + Stage + Master + Profiles + Channels + Sub Cut + DSP grid + Footer
+        PAD * 2.0 + 44.0 + STAGE_H + 12.0 + 48.0 + 66.0 + channels_h + sub_cut_h + 92.0 + 38.0
     };
     (W, h.min(ctx.h - 48.0))
 }
@@ -433,16 +426,16 @@ pub fn draw(ui: &mut Ui) {
 
         for idx in 0..htx.channel_volumes.len().min(8) {
             let vol = st.htx_fader(idx);
-            let mut row = a.cut_top(34.0).inset(2.0, 1.0);
+            let mut row = a.cut_top(30.0).inset(2.0, 1.0);
             let label = htx.channel_label(idx);
             let locked = htx.is_channel_locked(idx);
             let is_solo = htx.solo_channel == Some(idx as u8);
 
-            let pill = row.cut_left(44.0).center(42.0, 24.0);
-            ui.p.fill(pill, 8.0, if is_solo { c.accent } else { c.card });
-            ui.center(label, pill, 11.0, 600, if is_solo { c.on_accent } else { c.text });
+            let pill = row.cut_left(44.0).center(42.0, 22.0);
+            ui.p.fill(pill, 7.0, if is_solo { c.accent } else { c.card });
+            ui.center(label, pill, 10.5, 600, if is_solo { c.on_accent } else { c.text });
             let solo_act = if is_solo { Act::HtxSolo(None) } else { Act::HtxSolo(Some(idx as u8)) };
-            let solo_spot = ui.spot(pill, &format!("Solo {label}"), 8.0, solo_act);
+            let solo_spot = ui.spot(pill, &format!("Solo {label}"), 7.0, solo_act);
             solo_spot.role = Role::Toggle(is_solo);
 
             row.cut_left(8.0);
@@ -451,9 +444,6 @@ pub fn draw(ui: &mut Ui) {
             row.cut_right(8.0);
 
             let v = vol.clamp(0.0, 1.0);
-            let bar = rect(row.x, row.cy() - 14.0, row.w, 28.0);
-            let q = bar.h / 2.0;
-            ui.p.fill(bar, q, c.track);
             let fill_col = if locked {
                 c.faint
             } else if is_solo {
@@ -461,14 +451,28 @@ pub fn draw(ui: &mut Ui) {
             } else {
                 c.accent
             };
-            let fill_w = (bar.h + (bar.w - bar.h) * v).max(bar.h);
-            ui.p.fill(rect(bar.x, bar.y, fill_w, bar.h), q, fill_col);
-            if !locked {
-                let sl = ui.spot(bar, &format!("{label} Volume"), q, Act::Slide(Slide::HtxChannel(idx as u8)));
-                sl.role = Role::Slider;
-                sl.glow = None;
-                sl.value = v;
-            }
+            draw_studio_fader(ui, row, v, fill_col, locked, &format!("{label} Volume"), Slide::HtxChannel(idx as u8));
+        }
+        a.cut_top(6.0);
+    }
+
+    // Subwoofer Cut Frequency Slider + Preset Chips (5.1 mode)
+    if htx.channel_count >= 6 {
+        let mut sub_row = a.cut_top(28.0).inset(2.0, 0.0);
+        ui.text("Sub Cut", sub_row.cut_left(52.0), 11.5, 600, c.dim);
+        let hz = htx.sub_cut_hz.clamp(SUB_CUT_MIN, SUB_CUT_MAX);
+        ui.right(&format!("{hz} Hz"), sub_row.cut_right(50.0), 11.5, 600, c.accent);
+        sub_row.cut_right(8.0);
+        let frac = (hz - SUB_CUT_MIN) as f32 / (SUB_CUT_MAX - SUB_CUT_MIN) as f32;
+        draw_studio_fader(ui, sub_row, frac, c.accent, false, "Subwoofer Cut Frequency", Slide::HtxSubCut);
+        a.cut_top(4.0);
+
+        let chips_row = a.cut_top(24.0).inset(54.0, 0.0);
+        for (chip_r, preset_hz) in chips_row.columns(SUB_CUT_PRESETS.len(), 6.0).into_iter().zip(SUB_CUT_PRESETS) {
+            let active = hz == preset_hz;
+            ui.p.fill(chip_r, 8.0, if active { c.accent.alpha(0.24) } else { c.card });
+            ui.center(&format!("{preset_hz}Hz"), chip_r, 10.5, 600, if active { c.accent } else { c.dim });
+            ui.spot(chip_r, &format!("Sub Cut {preset_hz} Hz"), 8.0, Act::HtxSubCut(preset_hz)).role = Role::Radio(active);
         }
         a.cut_top(8.0);
     }
@@ -478,9 +482,9 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(4.0);
     let dsp_tiles: [(char, &str, bool, Act); 4] = [
         (g::BOLT, "Dolby DDL", htx.ddl_active, Act::HtxToggleDdl),
-        (g::SPEAKER, "Bass Mgmt", htx.bass_management, Act::HtxToggleBass),
+        (g::APPS, "Upmixing", htx.upmixing_active(), Act::HtxToggleUpmix),
         (g::HEADPHONES, "8D Audio", htx.eightd_active, Act::HtxToggle8d),
-        (g::SPEED, "16D Audio", htx.sixteend_active, Act::HtxToggle16d),
+        (g::VOLUME[3], "Speaker Test", st.htx_sweep.is_some(), Act::HtxSpeakerTest),
     ];
     for (tile_r, (gl, name, on, act)) in a.cut_top(58.0).columns(4, 8.0).into_iter().zip(dsp_tiles) {
         ui.p.fill(tile_r, 14.0, if on { c.accent } else { c.card });
@@ -492,6 +496,59 @@ pub fn draw(ui: &mut Ui) {
 
     // Footer: Reset Balance
     ui.button(a.cut_top(34.0), Some(g::RESTART), "Reset Balance & Effects", Kind::Normal, Act::HtxResetBalance);
+}
+
+/// Cute compact studio mixing-console fader (recessed groove + scale ticks + ridged fader cap).
+/// Hit-box height is 24px (<= 26px) so `input.rs` tracks the cursor linearly 1:1 across the track.
+fn draw_studio_fader(ui: &mut Ui, row: Rect, value: f32, fill_col: Color, locked: bool, label: &str, slide: Slide) {
+    let c = ui.c;
+    let v = value.clamp(0.0, 1.0);
+    let cap_w = 16.0;
+    let cap_h = 18.0;
+    let track_r = rect(row.x, row.cy() - 12.0, row.w, 24.0);
+    let cy = track_r.cy();
+
+    // Subtle console scale ticks above & below the groove
+    let tick_col = c.text.alpha(if c.dark { 0.14 } else { 0.18 });
+    let ticks = 10;
+    for i in 0..=ticks {
+        let tx = track_r.x + cap_w * 0.5 + (track_r.w - cap_w) * (i as f32 / ticks as f32);
+        let major = i % 5 == 0;
+        let th = if major { 3.0 } else { 2.0 };
+        ui.p.fill(rect(tx - 0.5, cy - 7.5 - th, 1.0, th), 0.5, tick_col);
+        ui.p.fill(rect(tx - 0.5, cy + 7.5, 1.0, th), 0.5, tick_col);
+    }
+
+    // Recessed dark groove + active accent fill
+    let groove = rect(track_r.x + 2.0, cy - 2.5, track_r.w - 4.0, 5.0);
+    ui.p.fill(groove, 2.5, c.well);
+    let cap_cx = track_r.x + cap_w * 0.5 + (track_r.w - cap_w) * v;
+    let fill_w = (cap_cx - groove.x).clamp(4.0, groove.w);
+    ui.p.fill(rect(groove.x, groove.y, fill_w, groove.h), 2.5, fill_col.alpha(if locked { 0.45 } else { 0.92 }));
+
+    // Cute compact studio fader cap (dark beveled body + grip ridges + crisp center indicator line)
+    let cap = rect(cap_cx - cap_w * 0.5, cy - cap_h * 0.5, cap_w, cap_h);
+    ui.p.fill(rect(cap.x + 1.0, cap.y + 1.5, cap.w, cap.h), 4.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.40 });
+    let body_col = if c.dark { Color { r: 0.16, g: 0.17, b: 0.20, a: 1.0 } } else { Color { r: 0.88, g: 0.89, b: 0.92, a: 1.0 } };
+    let rim_col = if c.dark { Color { r: 0.34, g: 0.36, b: 0.42, a: 0.85 } } else { Color { r: 0.65, g: 0.67, b: 0.72, a: 0.90 } };
+    ui.p.fill(cap, 4.0, rim_col);
+    ui.p.fill(cap.inset(1.0, 1.0), 3.2, body_col);
+
+    // Subtle horizontal grip ridges on left & right of center line
+    let ridge_col = if c.dark { Color { r: 1.0, g: 1.0, b: 1.0, a: 0.14 } } else { Color { r: 0.0, g: 0.0, b: 0.0, a: 0.14 } };
+    for dx in [-4.5f32, -2.5, 2.5, 4.5] {
+        ui.p.fill(rect(cap_cx + dx - 0.5, cap.y + 3.0, 1.0, cap.h - 6.0), 0.5, ridge_col);
+    }
+
+    // Crisp center indicator line on the fader cap
+    ui.p.fill(rect(cap_cx - 1.0, cap.y + 2.0, 2.0, cap.h - 4.0), 1.0, if locked { c.faint } else { fill_col.mix(c.text, 0.35) });
+
+    if !locked {
+        let sl = ui.spot(track_r, label, 6.0, Act::Slide(slide));
+        sl.role = Role::Slider;
+        sl.glow = None;
+        sl.value = v;
+    }
 }
 
 fn draw_locked_master(ui: &mut Ui, r: Rect) {
@@ -568,7 +625,8 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
         for (col_idx, (ch, label, bmp, top_pad)) in slots.into_iter().enumerate() {
             let r = rect(inner.x + col_idx as f32 * (col_w + gap), inner.y, col_w, inner.h);
             let sleeping = !offline && htx.is_speaker_sleeping(ch as usize);
-            let is_solo = !offline && htx.solo_channel == Some(ch);
+            let is_sweep = !offline && st.htx_sweep.is_some_and(|i| SWEEP_ORDER.get(i).copied() == Some(ch));
+            let is_solo = !offline && (htx.solo_channel == Some(ch) || is_sweep);
             let vol = htx.channel_volumes.get(ch as usize).copied().unwrap_or(1.0);
             let gain = if offline || sleeping || htx.master_volume <= 0.01 { 0.0 } else { htx.master_volume * vol };
             let ch_peak = if gain <= 0.001 { 0.0 } else { ch_peaks[ch as usize] * gain };

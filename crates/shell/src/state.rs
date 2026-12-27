@@ -132,6 +132,7 @@ pub enum Slide {
     IconSize,
     HtxMaster,
     HtxChannel(u8),
+    HtxSubCut,
     HtxGlow,
 }
 
@@ -246,9 +247,10 @@ pub enum Act {
     HtxSolo(Option<u8>),
     HtxProfile(String),
     HtxToggleDdl,
-    HtxToggleBass,
+    HtxToggleUpmix,
     HtxToggle8d,
-    HtxToggle16d,
+    HtxSubCut(u32),
+    HtxSpeakerTest,
     HtxLaunch,
 }
 
@@ -413,6 +415,8 @@ pub struct State {
     pub htx: smooth_core::htx::HtxStatus,
     /// Smoothly animated display values for HomeTheaterX channel faders.
     pub htx_faders: Vec<f32>,
+    /// Active step index (0..6) during sequential 5.1 Speaker Test sweep.
+    pub htx_sweep: Option<usize>,
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
@@ -508,6 +512,7 @@ impl State {
             sound: Default::default(),
             htx: Default::default(),
             htx_faders: vec![],
+            htx_sweep: None,
             mixer: false,
             net: Default::default(),
             battery: None,

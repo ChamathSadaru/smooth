@@ -28,9 +28,11 @@ pub enum Cmd {
     Solo(Option<u8>),
     ApplyProfile(String),
     ToggleDdl,
-    ToggleBass(bool),
+    ToggleUpmix(bool),
     Toggle8d(bool),
-    Toggle16d(bool),
+    SetSubCut(u32),
+    PlayVoice(u8),
+    StopVoice,
 }
 
 struct Handle(*mut c_void);
@@ -415,17 +417,36 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxStatus>) -
                     let _ = request(&url, "/api/apo/toggle_ddl", Some("{}"));
                     should_poll = true;
                 }
-                Cmd::ToggleBass(on) => {
-                    let _ = request(&url, "/api/apo/toggle_bass", Some(&format!(r#"{{"enabled":{on}}}"#)));
+                Cmd::ToggleUpmix(on) => {
+                    let _ = request(&url, "/api/apo/toggle_preset", Some(&format!(r#"{{"preset":"upmixing","enabled":{on}}}"#)));
                     should_poll = true;
                 }
                 Cmd::Toggle8d(on) => {
                     let _ = request(&url, "/api/apo/toggle_8d", Some(&format!(r#"{{"enabled":{on}}}"#)));
                     should_poll = true;
                 }
-                Cmd::Toggle16d(on) => {
-                    let _ = request(&url, "/api/apo/toggle_16d", Some(&format!(r#"{{"enabled":{on}}}"#)));
-                    should_poll = true;
+                Cmd::SetSubCut(hz) => {
+                    let _ = request(&url, "/api/apo/sub_cut_hz", Some(&format!(r#"{{"hz":{hz}}}"#)));
+                    settle_until = Some(Instant::now() + Duration::from_millis(500));
+                }
+                Cmd::PlayVoice(ch) => {
+                    let ch = *ch;
+                    if let Some(path) = voice_path(ch) {
+                        let idx = ch as usize;
+                        if voice_cache[idx].is_none() {
+                            if let Ok(bytes) = request_bytes(&url, path, None, 2 * 1024 * 1024) {
+                                if let Some((sr, samples)) = parse_wav_pcm16(&bytes) {
+                                    voice_cache[idx] = Some((sr, Arc::new(samples)));
+                                }
+                            }
+                        }
+                        if let Some((sr, samples)) = &voice_cache[idx] {
+                            play_voice(*sr, Arc::clone(samples), ch);
+                        }
+                    }
+                }
+                Cmd::StopVoice => {
+                    stop_voice();
                 }
             }
 
@@ -467,7 +488,7 @@ pub fn start(initial_url: String, initial_active: bool, post: Post<HtxStatus>) -
             while let Ok(c) = rx.try_recv() {
                 match (&next, &c) {
                     (_, Cmd::Refresh) => {}
-                    (Cmd::Refresh, _) | (Cmd::MasterVolume(_), Cmd::MasterVolume(_)) => next = c,
+                    (Cmd::Refresh, _) | (Cmd::MasterVolume(_), Cmd::MasterVolume(_)) | (Cmd::SetSubCut(_), Cmd::SetSubCut(_)) => next = c,
                     (Cmd::ChannelVolume(a, _), Cmd::ChannelVolume(b, _)) if a == b => next = c,
                     _ => {
                         kept = Some(c);

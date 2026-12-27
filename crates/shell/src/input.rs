@@ -581,6 +581,17 @@ impl App {
                     self.dirty |= topic::HTX;
                 }
             }
+            Slide::HtxSubCut => {
+                let min = smooth_core::htx::SUB_CUT_MIN as f32;
+                let max = smooth_core::htx::SUB_CUT_MAX as f32;
+                let raw = min + (max - min) * v;
+                let hz = ((raw / 4.0).round() as u32 * 4).clamp(smooth_core::htx::SUB_CUT_MIN, smooth_core::htx::SUB_CUT_MAX);
+                if self.st.htx.sub_cut_hz != hz {
+                    self.st.htx.sub_cut_hz = hz;
+                    let _ = self.to.htx.send(smooth_platform::htx::Cmd::SetSubCut(hz));
+                    self.dirty |= topic::HTX;
+                }
+            }
             Slide::HtxGlow => self.set(|c| {
                 let raw = HtxCfg::GLOW_MIN + (HtxCfg::GLOW_MAX - HtxCfg::GLOW_MIN) * v;
                 c.htx.glow_strength = (raw * 100.0).round() / 100.0;

@@ -45,6 +45,8 @@ pub enum Tick {
     NotifIsland,
     /// Smooth HomeTheaterX channel fader glide animation.
     HtxAnim,
+    /// Sequential 5.1 Speaker Test sweep step.
+    HtxSweep,
     Windows,
     /// Is anything covering a screen?
     Look,
@@ -756,6 +758,7 @@ impl App {
             }
             Tick::TrayMenu => self.tray_foreground(true),
             Tick::HtxAnim => self.step_htx_faders(),
+            Tick::HtxSweep => self.step_htx_sweep(),
         }
     }
 
@@ -787,6 +790,24 @@ impl App {
             self.st.htx_faders = anim.to.clone();
             self.htx_anim = None;
         }
+    }
+
+    pub fn stop_htx_sweep(&mut self) {
+        if self.st.htx_sweep.take().is_some() {
+            self.cancel(Tick::HtxSweep);
+            let _ = self.to.htx.send(htx::Cmd::StopVoice);
+            self.dirty |= topic::HTX;
+        }
+    }
+
+    pub fn step_htx_sweep(&mut self) {
+        let Some(step) = self.st.htx_sweep else { return };
+        let next = (step + 1) % smooth_core::htx::SWEEP_ORDER.len();
+        self.st.htx_sweep = Some(next);
+        let ch = smooth_core::htx::SWEEP_ORDER[next];
+        let _ = self.to.htx.send(htx::Cmd::PlayVoice(ch));
+        self.dirty |= topic::HTX;
+        self.after(Tick::HtxSweep, 1750);
     }
 
     // What the system says.
@@ -1022,7 +1043,7 @@ impl App {
                 }
             }
             Msg::Htx(h) => {
-                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::HtxMaster | Slide::HtxChannel(_), ..));
+                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::HtxMaster | Slide::HtxChannel(_) | Slide::HtxSubCut, ..));
                 if !mine && st.htx != h {
                     let next_vols = h.channel_volumes.clone();
                     st.htx = h;
@@ -1854,6 +1875,7 @@ impl App {
         }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         let _ = self.to.htx.send(htx::Cmd::Watch(false));
+        self.stop_htx_sweep();
         self.focus = None;
         self.soft = false;
         self.switch_cursor = None;

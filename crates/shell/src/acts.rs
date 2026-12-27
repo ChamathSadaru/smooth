@@ -464,10 +464,10 @@ impl App {
                 let _ = self.to.htx.send(htx::Cmd::ToggleDdl);
                 self.dirty |= topic::HTX;
             }
-            Act::HtxToggleBass => {
-                let next = !self.st.htx.bass_management;
-                self.st.htx.bass_management = next;
-                let _ = self.to.htx.send(htx::Cmd::ToggleBass(next));
+            Act::HtxToggleUpmix => {
+                let next = !self.st.htx.upmixing_active();
+                self.st.htx.active_preset = if next { Some("upmixing".into()) } else { None };
+                let _ = self.to.htx.send(htx::Cmd::ToggleUpmix(next));
                 self.dirty |= topic::HTX;
             }
             Act::HtxToggle8d => {
@@ -479,14 +479,22 @@ impl App {
                 let _ = self.to.htx.send(htx::Cmd::Toggle8d(next));
                 self.dirty |= topic::HTX;
             }
-            Act::HtxToggle16d => {
-                let next = !self.st.htx.sixteend_active;
-                self.st.htx.sixteend_active = next;
-                if next {
-                    self.st.htx.eightd_active = false;
-                }
-                let _ = self.to.htx.send(htx::Cmd::Toggle16d(next));
+            Act::HtxSubCut(hz) => {
+                let hz = hz.clamp(smooth_core::htx::SUB_CUT_MIN, smooth_core::htx::SUB_CUT_MAX);
+                self.st.htx.sub_cut_hz = hz;
+                let _ = self.to.htx.send(htx::Cmd::SetSubCut(hz));
                 self.dirty |= topic::HTX;
+            }
+            Act::HtxSpeakerTest => {
+                if self.st.htx_sweep.is_some() {
+                    self.stop_htx_sweep();
+                } else {
+                    self.st.htx_sweep = Some(0);
+                    let ch = smooth_core::htx::SWEEP_ORDER[0];
+                    let _ = self.to.htx.send(htx::Cmd::PlayVoice(ch));
+                    self.dirty |= topic::HTX;
+                    self.after(Tick::HtxSweep, 1750);
+                }
             }
             Act::HtxLaunch => {
                 let target = if !self.st.cfg.htx.app_path.is_empty() { self.st.cfg.htx.app_path.clone() } else { self.st.cfg.htx.url.clone() };
