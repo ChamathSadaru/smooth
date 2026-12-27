@@ -789,8 +789,8 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
                 let sub_e = (bass_level * gain).clamp(0.0, 1.0);
                 let kick_e = (bass_kick * gain).clamp(0.0, 1.0);
                 let cone_cx = img_r.cx();
-                let cone_cy = img_r.y + img_r.h * 0.30;
-                let cone_r = (img_r.w.min(img_r.h * 0.5) * 0.34) * (1.0 + sub_e * 0.04);
+                let cone_cy = img_r.y + img_r.h * (72.0 / 260.0);
+                let cone_r = img_r.w * (51.0 / 160.0);
 
                 if sub_e > 0.015 {
                     let stroke_w = 0.55 + sub_e * 0.85;
@@ -909,8 +909,8 @@ pub fn draw_preview(ui: &mut Ui, stage: Rect) {
 
             if ch == 3 {
                 let cone_cx = img_r.cx();
-                let cone_cy = img_r.y + img_r.h * 0.30;
-                let cone_r = img_r.w.min(img_r.h * 0.5) * 0.34;
+                let cone_cy = img_r.y + img_r.h * (72.0 / 260.0);
+                let cone_r = img_r.w * (51.0 / 160.0);
                 ui.p.arc(cone_cx, cone_cy, cone_r, 1.05, 0.0, 1.0, glow_base.alpha(0.56));
             }
 
