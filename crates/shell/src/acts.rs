@@ -503,14 +503,36 @@ impl App {
                 }
             }
             Act::HtxLaunch => {
-                self.close(false);
                 if self.st.htx.online {
+                    self.close(false);
                     let _ = self.to.htx.send(htx::Cmd::ShowWindow);
-                } else {
-                    let target = if !self.st.cfg.htx.app_path.is_empty() { self.st.cfg.htx.app_path.clone() } else { self.st.cfg.htx.url.clone() };
+                } else if !self.st.cfg.htx.app_path.is_empty() && std::path::Path::new(&self.st.cfg.htx.app_path).exists() {
+                    let target = self.st.cfg.htx.app_path.clone();
                     self.expect();
+                    self.close(false);
                     util::thread("htx-open", move || {
                         util::open(&target);
+                    });
+                } else if let Some(app_id) =
+                    self.st.apps.iter().find(|a| a.name.to_ascii_lowercase().contains("hometheaterx") || a.id.to_ascii_lowercase().contains("hometheaterx")).map(|a| a.id.clone())
+                {
+                    self.launch(app_id, false);
+                } else {
+                    self.expect();
+                    self.close(false);
+                    util::thread("htx-open", || {
+                        let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+                        let candidates = [
+                            format!(r"{local}\Programs\HomeTheaterX\HomeTheaterX.exe"),
+                            format!(r"{local}\HomeTheaterX\HomeTheaterX.exe"),
+                            r"C:\Program Files\HomeTheaterX\HomeTheaterX.exe".to_string(),
+                            r"C:\Program Files (x86)\HomeTheaterX\HomeTheaterX.exe".to_string(),
+                        ];
+                        if let Some(found) = candidates.into_iter().find(|p| !p.is_empty() && std::path::Path::new(p).exists()) {
+                            util::open(&found);
+                        } else {
+                            util::open("https://github.com/ChamathSadaru/HomeTheaterX/releases");
+                        }
                     });
                 }
             }
