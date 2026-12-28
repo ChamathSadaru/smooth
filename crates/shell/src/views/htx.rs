@@ -757,19 +757,26 @@ fn draw_stage(ui: &mut Ui, stage: Rect, offline: bool) {
             let op = if htx.muted { 0.35 } else { 0.96 };
 
             let design = htx.stage_design.as_ref();
+            let has_lr = design.is_some_and(|d| d.left_svg.is_some() || d.right_svg.is_some());
             let left_bmp = assets.resolve_svg(st, design.and_then(|d| d.left_svg.as_deref()), accent_opt, None);
-            let center_bmp = assets.resolve_svg(st, design.and_then(|d| d.center_svg.as_deref().or(d.svg.as_deref())), accent_opt, None);
+            let center_path = design.and_then(|d| if has_lr { d.center_svg.as_deref() } else { d.center_svg.as_deref().or(d.svg.as_deref()) });
+            let center_bmp = assets.resolve_svg(st, center_path, accent_opt, None);
             let right_bmp = assets.resolve_svg(st, design.and_then(|d| d.right_svg.as_deref()), accent_opt, None);
 
             if left_bmp.is_some() || center_bmp.is_some() || right_bmp.is_some() {
                 let inner = stage.inset(14.0, 8.0);
                 let max_h = (floor_y - inner.y - 2.0).max(24.0);
-                let pieces: Vec<(&Rc<Bitmap>, f32, f32, f32)> = match (&left_bmp, &center_bmp, &right_bmp) {
-                    (Some(l), Some(m), Some(r)) => vec![(l, 0.30, 0.96, p_l), (m, 0.40, 0.80, p), (r, 0.30, 0.96, p_r)],
-                    (Some(l), None, Some(r)) => vec![(l, 0.48, 0.96, p_l), (r, 0.48, 0.96, p_r)],
-                    (None, Some(m), None) => vec![(m, 0.82, 0.96, p)],
-                    (Some(s), _, _) | (_, _, Some(s)) => vec![(s, 0.78, 0.96, p)],
-                    _ => vec![],
+                let is_wide_single = matches!((&left_bmp, &center_bmp, &right_bmp), (Some(l), None, Some(r)) if Rc::ptr_eq(l, r) && l.w as f32 > l.h as f32 * 1.35);
+                let pieces: Vec<(&Rc<Bitmap>, f32, f32, f32)> = if is_wide_single {
+                    vec![(left_bmp.as_ref().unwrap(), 0.90, 0.96, p)]
+                } else {
+                    match (&left_bmp, &center_bmp, &right_bmp) {
+                        (Some(l), Some(m), Some(r)) => vec![(l, 0.30, 0.96, p_l), (m, 0.40, 0.80, p), (r, 0.30, 0.96, p_r)],
+                        (Some(l), None, Some(r)) => vec![(l, 0.48, 0.96, p_l), (r, 0.48, 0.96, p_r)],
+                        (None, Some(m), None) => vec![(m, 0.88, 0.96, p)],
+                        (Some(s), _, _) | (_, _, Some(s)) => vec![(s, 0.84, 0.96, p)],
+                        _ => vec![],
+                    }
                 };
                 let gap = 10.0;
                 let total_w = inner.w - gap * (pieces.len().saturating_sub(1) as f32);
